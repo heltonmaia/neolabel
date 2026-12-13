@@ -43,8 +43,10 @@ def _probe_duration_s(path: Path) -> float | None:
 
 
 def _safe_name(name: str) -> str:
-    stem = Path(name).stem
-    return _SAFE.sub("_", stem) or "video"
+    stem = _SAFE.sub("_", Path(name).stem)
+    # A name made only of dots ("..mp4" has the stem ".") is a path segment,
+    # not a name: as a directory it would be frames/ itself or its parent.
+    return stem if stem.strip(".") else "video"
 
 
 def _rotation_filter(rotation: int) -> str | None:
@@ -255,6 +257,9 @@ def extract_frames(
     ]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
+        # Whatever this was, it is not a video ffmpeg can read. It was written
+        # under the name it arrived with, and _videos/ is web-reachable.
+        video_path.unlink(missing_ok=True)
         raise RuntimeError(f"ffmpeg failed: {result.stderr.strip() or result.stdout.strip()}")
 
     frames = sorted(frames_dir.glob("f_*.jpg"))

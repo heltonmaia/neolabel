@@ -46,7 +46,11 @@ def get_project(project_id: int, current_user: CurrentUser) -> ProjectRead:
 def update_project(
     project_id: int, data: ProjectUpdate, current_user: CurrentUser
 ) -> ProjectRead:
-    _get_accessible(project_id, current_user)
+    # A write that shapes the project: admin or owner only. `_get_accessible`
+    # is the read tier — it also admits anyone holding one assigned frame.
+    project = project_service.get(project_id)
+    if not project or (current_user.role != "admin" and project.owner_id != current_user.id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
     updated = project_service.update(project_id, data)
     if not updated:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")

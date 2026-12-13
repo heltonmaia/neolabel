@@ -58,6 +58,23 @@ _data_dir.mkdir(parents=True, exist_ok=True)
 # (users.json, project.json, items/, annotations/) must never leak.
 _ALLOWED_MEDIA_SUBDIRS = frozenset({"frames", "_videos"})
 
+# The only files a browser may render in place. These responses come from the
+# app's own origin, where the SPA keeps its session token in localStorage, and
+# a video upload is stored under whatever suffix the file arrived with — so an
+# `x.html` or `x.svg` served by its guessed type would run script as the app.
+# Everything not listed here goes out as an opaque download instead.
+_INLINE_MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+}
+
 
 @app.get("/files/projects/{project_id}/{subdir}/{path:path}", tags=["files"])
 def serve_media(project_id: int, subdir: str, path: str) -> FileResponse:
@@ -71,7 +88,14 @@ def serve_media(project_id: int, subdir: str, path: str) -> FileResponse:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     if not full.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    return FileResponse(full)
+    headers = {"X-Content-Type-Options": "nosniff"}
+    media_type = _INLINE_MEDIA_TYPES.get(full.suffix.lower())
+    if media_type is None:
+        # `filename=` is what makes Starlette send Content-Disposition: attachment.
+        return FileResponse(
+            full, media_type="application/octet-stream", filename=full.name, headers=headers
+        )
+    return FileResponse(full, media_type=media_type, headers=headers)
 
 
 @app.get("/health", tags=["meta"])

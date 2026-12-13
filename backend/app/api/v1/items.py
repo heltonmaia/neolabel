@@ -104,6 +104,7 @@ def get_item(item_id: int, current_user: CurrentUser) -> ItemDetail:
         created_at=item["created_at"],
         annotation=annotation,
         assigned_to=item.get("assigned_to"),
+        review_note=item.get("review_note"),
     )
 
 
@@ -186,7 +187,10 @@ def upsert_annotation(
     if not item:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Item not found")
     _require_item_access(item, current_user)
-    return item_service.upsert_annotation(item, _annotation_uid(item, current_user), data)
+    try:
+        return item_service.upsert_annotation(item, _annotation_uid(item, current_user), data)
+    except item_service.InvalidAnnotation as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @router.post("/items/{item_id}/review", response_model=ItemRead, tags=["items"])

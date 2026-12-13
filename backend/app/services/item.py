@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import math
 import random
 import tempfile
 import zipfile
@@ -10,7 +11,6 @@ from pathlib import Path
 from typing import BinaryIO
 
 from app.core import storage
-from app.core.config import settings
 from app.schemas.item import (
     AnnotationRead,
     AnnotationUpsert,
@@ -208,12 +208,29 @@ def split_video(
     }
 
 
+def _is_plain_name(name: str) -> bool:
+    """True when `name` is one ordinary path component — safe to append to a
+    directory without leaving it."""
+    return (
+        bool(name)
+        and name not in (".", "..")
+        and "/" not in name
+        and "\x00" not in name
+    )
+
+
 def delete_video(project_id: int, source_video: str) -> int:
     """Delete every frame of `source_video` (items + annotations + frame JPGs),
     plus the original video file and the now-empty frames directory.
 
     Returns how many items were removed.
+
+    `source_video` comes straight from the URL path. It is matched against
+    item payloads as-is, but it only becomes a directory or file name when it
+    is a single plain path component: `.` would name `frames/` itself, `..`
+    the whole project, and an unescaped `*` every original in `_videos/`.
     """
+    import glob
     import shutil
 
     count = 0
@@ -223,15 +240,18 @@ def delete_video(project_id: int, source_video: str) -> int:
         if storage.delete_item(project_id, item["id"]):
             count += 1
 
+    if not _is_plain_name(source_video):
+        return count
+
     pdir = storage.project_dir(project_id)
     # Remove the frames folder (may still exist if empty)
     frames_dir = pdir / "frames" / source_video
-    if frames_dir.exists():
+    if frames_dir.is_dir():
         shutil.rmtree(frames_dir, ignore_errors=True)
     # Remove the source video file (any extension)
     videos_dir = pdir / "_videos"
     if videos_dir.exists():
-        for f in videos_dir.glob(f"{source_video}.*"):
+        for f in videos_dir.glob(f"{glob.escape(source_video)}.*"):
             try:
                 f.unlink()
             except OSError:
@@ -604,8 +624,72 @@ def _status_for(project: dict | None, value: dict) -> str:
     return ItemStatus.done.value
 
 
+class InvalidAnnotation(ValueError):
+    """A pose annotation value that is not shaped the way SPEC §2 says."""
+
+
+def _is_coordinate(x: object) -> bool:
+    # bool is an int subclass, and json.loads turns the bare words NaN and
+    # Infinity into floats — neither is a pixel position.
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _keypoints_problem(kps: object) -> str | None:
+    """Why `kps` is not a list of `[x, y, v]` triples, or None when it is.
+
+    Everything that reads keypoints back — the YOLO/COCO exporters, the
+    outlier scan, the rotate transform — unpacks three numbers per entry, so
+    a single `[x, y]` stored through the API used to turn every export of the
+    project into a 500. The count is deliberately not checked here: a short
+    array is legal and just never reaches `done`.
+    """
+    if not isinstance(kps, list):
+        return "keypoints must be a list of [x, y, v] triples"
+    for i, k in enumerate(kps):
+        ok = (
+            isinstance(k, list)
+            and len(k) == 3
+            and _is_coordinate(k[0])
+            and _is_coordinate(k[1])
+            and _is_coordinate(k[2])
+            and k[2] in (0, 1, 2)
+        )
+        if not ok:
+            return (
+                f"keypoints[{i}] must be [x, y, v]: two finite numbers and a "
+                "visibility of 0, 1 or 2"
+            )
+    return None
+
+
+def pose_value_problem(value: dict) -> str | None:
+    """Why `value` is not a well-formed pose annotation, or None when it is.
+    Keys other than `keypoints` / `out_of_frame` are not looked at."""
+    kps = value.get("keypoints")
+    if kps is None:
+        kps = []
+    problem = _keypoints_problem(kps)
+    if problem:
+        return problem
+    oof = value.get("out_of_frame")
+    if oof is not None and not (
+        isinstance(oof, list)
+        and len(oof) == len(kps)
+        and all(isinstance(flag, bool) for flag in oof)
+    ):
+        return "out_of_frame must be a list of booleans, one per keypoint"
+    return None
+
+
 def upsert_annotation(item: dict, annotator_id: int, data: AnnotationUpsert) -> AnnotationRead:
+    """Raises InvalidAnnotation — before anything is written — when the item
+    belongs to a pose project and `data.value` is malformed."""
     pid = item["project_id"]
+    project = storage.load_project(pid)
+    if project and project.get("type") == "pose_detection":
+        problem = pose_value_problem(data.value)
+        if problem:
+            raise InvalidAnnotation(problem)
     existing = storage.load_annotation(pid, item["id"], annotator_id)
     now = _now()
     if existing:
@@ -622,7 +706,6 @@ def upsert_annotation(item: dict, annotator_id: int, data: AnnotationUpsert) -> 
             "updated_at": now,
         }
     storage.save_annotation(pid, record)
-    project = storage.load_project(pid)
     item["status"] = _status_for(project, data.value)
     # Once the annotator brings the item back to 'done', clear any prior
     # review_note: they've responded to the feedback. Partial saves
@@ -712,26 +795,23 @@ def eligible_pose_items(
     `storage.list_items` order. Shared by the YOLO and COCO exporters so both
     see the SAME ordered set — which is what makes their seeded splits match.
 
-    Eligibility (all must hold): has an annotation; keypoint count matches the
-    schema; `image_url` is under `/files/`; the source frame exists; its JPEG
+    Eligibility (all must hold): has an annotation; its keypoints are
+    well-formed `[x, y, v]` triples and their count matches the schema;
+    `image_url` names a frame of this project that exists on disk; its JPEG
     dims are readable; at least one keypoint is visible (v>0).
     """
     items = storage.list_items(project_id)
     anns = latest_annotations_by_item(project_id)
-    data_root = Path(settings.DATA_DIR)
 
     for item in items:
         ann = anns.get(item["id"])
         if not ann:
             continue
         kps = (ann.get("value") or {}).get("keypoints") or []
-        if len(kps) != num_kpts:
+        if _keypoints_problem(kps) is not None or len(kps) != num_kpts:
             continue
-        image_url = (item.get("payload") or {}).get("image_url")
-        if not image_url or not image_url.startswith("/files/"):
-            continue
-        src = data_root / image_url[len("/files/") :]
-        if not src.exists():
+        src = storage.frame_path(project_id, (item.get("payload") or {}).get("image_url"))
+        if src is None or not src.exists():
             continue
         dims = _jpeg_size(src)
         if not dims:
@@ -952,13 +1032,13 @@ def build_bundle_export(project_id: int, video_index: bool = False) -> tuple[Bin
                                   to the archive-relative path
         images/<stem>.<ext>     — source frames referenced by items
 
-    Items whose `payload.image_url` points at a non-existent file on disk
-    (shouldn't happen, but safe) keep their original URL untouched and
-    no image is bundled for them — the row still makes it into the json.
+    Items whose `payload.image_url` names no file inside this project's
+    `frames/` (missing on disk, external, or pointing anywhere else — see
+    `storage.frame_path`) keep their original URL untouched and no image is
+    bundled for them — the row still makes it into the json.
     """
     items = storage.list_items(project_id)
     anns = latest_annotations_by_item(project_id)
-    data_root = Path(settings.DATA_DIR)
 
     spooled = tempfile.SpooledTemporaryFile(max_size=64 * 1024 * 1024, mode="w+b")
     rows: list[dict] = []
@@ -974,17 +1054,15 @@ def build_bundle_export(project_id: int, video_index: bool = False) -> tuple[Bin
                 ref = _frame_ref(item.get("payload") or {})
                 if ref:
                     index_pairs.append(ref)
-            image_url = payload.get("image_url")
-            if isinstance(image_url, str) and image_url.startswith("/files/"):
-                src = data_root / image_url[len("/files/") :]
-                if src.exists():
-                    stem = f"{item['id']:06d}_{src.stem}"
-                    arc = f"images/{stem}{src.suffix}"
-                    if arc not in seen:
-                        zf.write(src, arc)
-                        seen.add(arc)
-                        included_images += 1
-                    payload["image_url"] = arc
+            src = storage.frame_path(project_id, payload.get("image_url"))
+            if src is not None and src.is_file():
+                stem = f"{item['id']:06d}_{src.stem}"
+                arc = f"images/{stem}{src.suffix}"
+                if arc not in seen:
+                    zf.write(src, arc)
+                    seen.add(arc)
+                    included_images += 1
+                payload["image_url"] = arc
             rows.append(
                 {
                     "id": item["id"],

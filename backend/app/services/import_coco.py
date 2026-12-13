@@ -58,8 +58,10 @@ _JPEG_SUFFIXES = {".jpg", ".jpeg"}
 
 
 def _safe_name(name: str) -> str:
-    stem = Path(name).stem
-    return _SAFE.sub("_", stem) or "import"
+    stem = _SAFE.sub("_", Path(name).stem)
+    # A name made only of dots ("..mp4" has the stem ".") is a path segment,
+    # not a name: as a directory it would be frames/ itself or its parent.
+    return stem if stem.strip(".") else "import"
 
 
 def _safe_extract(zf: zipfile.ZipFile, dest: Path) -> None:

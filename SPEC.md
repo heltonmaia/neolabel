@@ -82,6 +82,18 @@ Core records:
     from "annotator hasn't gotten to it yet".
   - Legacy annotations omit `out_of_frame` entirely; the backend
     treats them with the v>0 rule (see ItemStatus below).
+  - The backend **validates this shape on every save** to an item of a
+    `pose_detection` project; a value that fails is answered with
+    **422** and nothing is stored (the previous annotation and the
+    item's status stay as they were). `keypoints`, when present, must
+    be a list of `[x, y, v]` triples with finite numeric `x`/`y` (not
+    booleans, not `NaN`/`Infinity`) and `v` ∈ {0, 1, 2};
+    `out_of_frame`, when present, must be a list of booleans of the
+    same length. The keypoint **count** is not enforced at save time —
+    a short array is stored and simply never reaches `done` — and keys
+    other than these two are stored untouched. The YOLO/COCO exporters
+    also skip any annotation already on disk whose keypoints are not
+    shaped this way, so one bad record cannot fail a whole export.
 
 ### Pose item completion
 
@@ -162,11 +174,16 @@ data/
     "code_hash": "<hex hmac_sha256(code, SECRET_KEY)>",
     "expires_at": "<ISO-8601 UTC>",
     "attempts": 0,
+    "failures": 0,
     "created_at": "<ISO-8601 UTC>"
   }
   ```
-  Absent file = no outstanding code. See §4 for the full lifecycle
-  (generation, verification, attempt/cooldown handling).
+  `attempts` counts wrong guesses against **this** code; `failures`
+  counts wrong guesses since the last successful emergency login and
+  is carried from each code to the next (a record written before the
+  field existed reads as `0`). Absent file = no outstanding code and
+  no wrong guess on record. See §4 for the full lifecycle (generation,
+  verification, attempt/cooldown handling).
 
 ### Schema evolution
 
@@ -182,8 +199,10 @@ No migrations. To change a record shape:
 
 Base URL: `/api/v1`. All protected endpoints require
 `Authorization: Bearer <jwt>`. Unauthorized access to a resource the
-user does not own returns **404** (to avoid leaking existence), with
-`projects.py` currently a known 403 exception (tracked to fix).
+user does not own returns **404** (to avoid leaking existence). Two
+things answer **403** instead: the admin role gate (a non-admin calling
+an admin-only route is told so, by design) and `DELETE /labels/{id}` on
+someone else's project — a known exception, tracked to fix.
 
 ### Auth
 
@@ -246,18 +265,40 @@ accepted anywhere in the system anymore.
     can't be brute-forced without `SECRET_KEY`.
   - **Attempt cap** (`EMERGENCY_CODE_MAX_ATTEMPTS`, default **5**): once
     hit, verify keeps returning the generic `400` — even for the
-    correct code — but the record is **blocked, not deleted**. It only
-    goes away when it naturally expires (TTL) or a fresh `request` call
-    lands *after* the cooldown window, which overwrites it with a new
-    code. Deleting it immediately on exhaustion was deliberately
-    avoided: that would let an attacker who just burned a code trigger
-    a brand-new one at network speed, defeating the cooldown below.
+    correct code — but the record is **blocked, not deleted**. It is
+    replaced only by a fresh `request` call that lands *after* the
+    cooldown window, which overwrites it with a new code. Deleting it
+    immediately on exhaustion was deliberately avoided: that would let
+    an attacker who just burned a code trigger a brand-new one at
+    network speed, defeating the cooldown below. For the same reason an
+    **expired** record is deleted only when it carries no wrong guess;
+    otherwise it stays on disk as the memory the cooldown reads.
   - **Cooldown** (`EMERGENCY_CODE_COOLDOWN_SECONDS`, default **60**):
     `request` won't generate/send a new code while the existing
     record's `created_at` is within the cooldown window, regardless of
     whether that record is still guessable or already
     attempts-exhausted. Blocks inbox spam and burn-and-immediately-
     retry alike.
+  - **The cooldown escalates with wrong guesses.** A fixed 60 s window
+    still allowed 5 guesses a minute against 10^6 codes — about 0.7% a
+    day, 19% a month, of landing an admin session. So the record's
+    `failures` survives from code to code, and the window is
+    `COOLDOWN_SECONDS × 2^(failures // MAX_ATTEMPTS)`, capped at
+    `EMERGENCY_CODE_MAX_COOLDOWN_SECONDS` (default **86400**, one day):
+    60 s, 120 s, 240 s … then one code a day. That leaves roughly 50
+    guesses in the first day and 5 a day after — about 0.02% over a
+    month and 0.2% over a year, each code also landing in the admin's
+    inbox as a warning. It counts wrong **guesses**, not exhausted
+    codes, so stopping at 4 per code does not dodge it. Only a
+    successful verify clears it (the record is deleted); there is no
+    timed reset. The per-code attempt cap is unaffected: every new code
+    starts at `attempts: 0`, so earlier wrong guesses never invalidate
+    a code the admin types correctly.
+    - Accepted trade-off: whoever knows the admin's email can, by
+      guessing wrong on purpose, push the wait toward a day and keep
+      the emergency path slow. Burning each live code was already
+      possible before; the recovery is to delete
+      `DATA_DIR/emergency_code.json` on the server, which resets it.
   - **No user enumeration**: `request` returns the identical body and
     status for the admin email, any other email, or a malformed one.
   - **Single eligible email**: only `EMERGENCY_ADMIN_EMAIL` (one
@@ -292,8 +333,10 @@ accepted anywhere in the system anymore.
   has items assigned in)
 - `POST   /projects` — create
 - `GET    /projects/{id}` — project + labels
-- `PATCH  /projects/{id}` — partial update
-- `DELETE /projects/{id}` — admin or owner
+- `PATCH  /projects/{id}` — partial update (`name`, `description`);
+  admin or owner. An annotator who merely holds frames of the project
+  can read it but gets **404** here.
+- `DELETE /projects/{id}` — admin only (**403** for anyone else)
 
 ### Labels
 - `POST   /projects/{id}/labels`
@@ -303,11 +346,27 @@ accepted anywhere in the system anymore.
 - `POST   /projects/{id}/items/bulk` — owner/admin
 - `GET    /projects/{id}/items?limit&offset&assigned_to` —
   non-admin non-owner is forced to `assigned_to = self`
-- `GET    /items/{id}` — item + annotation (if any)
-- `PUT    /items/{id}/annotation` — upsert (assignee/admin/owner only)
+- `GET    /items/{id}` — item + annotation (if any) + `review_note`
+  (the curator's reason when the item was sent back, else `null`)
+- `PUT    /items/{id}/annotation` — upsert (assignee/admin/owner only);
+  **422** when a pose project's value is malformed (see §2)
 - `DELETE /items/{id}/annotation` — clear annotation, keep item
 - `DELETE /items/{id}` — admin/owner only
 - `POST   /projects/{id}/items/delete-annotated` — admin-only bulk
+- `POST   /items/{id}/review` — admin/owner curation; `{action, note?}`
+  with `action` ∈ {`approve`, `unapprove`, `send_back`}. **409** when
+  the action does not fit the current status (`approve` needs
+  `done`/`reviewed`, `unapprove` needs `reviewed`). `send_back` returns
+  the item to `in_progress`, keeps the keypoints and stores the note.
+- `POST   /projects/{id}/items/approve-all-done?source_video=` —
+  admin/owner; moves every `done` item (optionally of one video) to
+  `reviewed`. Returns `{approved}`.
+- `GET    /projects/{id}/items/outliers?source_video=&assigned_to=&unassigned=` —
+  admin/owner, **read-only** QA scan of `done`/`reviewed` infant
+  annotations for a probable left/right swap, a visible keypoint
+  outside the image, or an impossible joint order. Returns
+  `{items, checks_run}`; false positives are expected and nothing is
+  ever modified.
 - `GET    /projects/{id}/export?format=json|jsonl|csv|yolo|bundle|yolo_split|coco|coco_split` —
   streams the export. Text formats (`json`, `jsonl`, `csv`) and
   `bundle` always include every item (pending rows carry
@@ -346,7 +405,9 @@ accepted anywhere in the system anymore.
   chunks, caps at **500 MiB** (returns 413 beyond that). `rotation`
   ∈ {0, 90, 180, 270} applies an FFmpeg `transpose` so extracted
   frames come out upright. `assignee_id` is optional — omit to leave
-  every extracted frame unassigned (admin-pool only).
+  every extracted frame unassigned (admin-pool only). The original is
+  kept under `_videos/` only when FFmpeg could read it; a file that
+  fails extraction is removed again.
 - `POST   /projects/{id}/import-images` — admin-only, pose projects only
   (400 otherwise); form(`file`, `assignee_id?`, `resize_mode` ∈
   {`pad`, `stretch`}, default `pad`). Streams an image ZIP to disk in
@@ -429,6 +490,28 @@ accepted anywhere in the system anymore.
 - Media endpoint `GET /files/projects/{pid}/{subdir}/{path}` only
   serves `subdir` ∈ {`frames`, `_videos`}; other files in `DATA_DIR`
   (users, counters, items, annotations JSON) are **not** web-reachable.
+  It is served from the app's own origin, so it never hands a browser
+  something to render as a document: only a fixed list of image and
+  video suffixes (`.jpg`/`.jpeg`/`.png`, `.mp4`/`.m4v`/`.mov`/`.webm`/
+  `.mkv`/`.avi`) keeps its media type; any other file is sent as
+  `application/octet-stream` with `Content-Disposition: attachment`,
+  and every response carries `X-Content-Type-Options: nosniff`. (A
+  video upload is stored under whatever suffix the file came with.)
+- `payload.image_url` is **untrusted input**: `POST /items/bulk` stores
+  any payload, and any signed-in user may create a project to call it
+  on. The backend therefore turns an `image_url` into a path in exactly
+  one place, `storage.frame_path(project_id, image_url)`, which answers
+  only for a file inside **that project's own** `frames/` directory
+  (after resolving `..`, absolute paths and symlinks). Anything else —
+  another project's frame, `users.json`, a path outside `DATA_DIR` — is
+  treated as an external URL: exports leave it out, and deleting the
+  item deletes no file. A new consumer of `image_url` must go through
+  that helper.
+- A `source_video` reaches the filesystem (`frames/<name>/`,
+  `_videos/<name>.*`) only when it is a single plain path component;
+  upload names made only of dots fall back to the importer's default
+  name. `DELETE /projects/{id}/videos/{source}` with any other value
+  (`.`, `..`, a glob) matches no item and deletes nothing.
 - Config via `pydantic-settings`, driven by `.env`.
 - FFmpeg must be on `PATH` for video upload; the Docker image bundles
   it.

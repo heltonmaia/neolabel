@@ -107,3 +107,47 @@ def test_legacy_project_without_schema_field_reads_as_infant(
     r = client.get(f"/api/v1/projects/{p['id']}", headers=auth_headers)
     assert r.status_code == 200
     assert r.json()["keypoint_schema"] == "infant"
+
+
+def test_assigned_annotator_cannot_rename_the_project(client, admin_headers, auth_headers):
+    """Holding a frame gives read access to the project, not the right to
+    reshape it: PATCH is an owner-tier write."""
+    from app.core import storage
+    from app.services import user as user_service
+
+    p = _create(client, admin_headers, name="original")
+    alice = user_service.get_by_username("alice")
+    storage.save_item(
+        {
+            "id": storage.next_id("items"),
+            "project_id": p["id"],
+            "payload": {"text": "a"},
+            "status": "pending",
+            "created_at": "2026-01-01T00:00:00Z",
+            "assigned_to": alice.id,
+        }
+    )
+    # the assignment does make the project visible to her
+    assert client.get(f"/api/v1/projects/{p['id']}", headers=auth_headers).status_code == 200
+
+    r = client.patch(
+        f"/api/v1/projects/{p['id']}",
+        json={"name": "hijacked", "description": "also hijacked"},
+        headers=auth_headers,
+    )
+
+    assert r.status_code == 404
+    after = client.get(f"/api/v1/projects/{p['id']}", headers=admin_headers).json()
+    assert after["name"] == "original"
+    assert after["description"] is None
+
+
+def test_admin_can_rename_a_project_they_do_not_own(client, admin_headers, auth_headers):
+    p = _create(client, auth_headers, name="original")
+
+    r = client.patch(
+        f"/api/v1/projects/{p['id']}", json={"name": "renamed"}, headers=admin_headers
+    )
+
+    assert r.status_code == 200
+    assert r.json()["name"] == "renamed"

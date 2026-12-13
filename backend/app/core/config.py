@@ -22,10 +22,15 @@ class Settings(BaseSettings):
     EMERGENCY_ADMIN_EMAIL: str = ""
     # Invariant: TTL_MINUTES * 60 should be >= COOLDOWN_SECONDS, otherwise an
     # expired code is deleted before the cooldown elapses, weakening the
-    # brute-force bound. Defaults (600s vs 60s) satisfy this.
+    # brute-force bound. Defaults (600s vs 60s) satisfy this. (A record that
+    # carries wrong guesses is kept past its TTL, so the escalated cooldown
+    # below does not depend on this.)
     EMERGENCY_CODE_TTL_MINUTES: int = 10
     EMERGENCY_CODE_MAX_ATTEMPTS: int = 5
     EMERGENCY_CODE_COOLDOWN_SECONDS: int = 60
+    # The cooldown doubles for every MAX_ATTEMPTS wrong guesses since the last
+    # successful emergency login, up to this ceiling. See SPEC §4.
+    EMERGENCY_CODE_MAX_COOLDOWN_SECONDS: int = 86400
 
 
 settings = Settings()

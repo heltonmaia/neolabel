@@ -699,3 +699,20 @@ def test_partial_save_after_send_back_keeps_note(client, auth_headers, project):
     ).json()["items"]
     assert items[0]["status"] == "in_progress"
     assert items[0]["review_note"] == "redo eye"
+
+
+def test_item_detail_carries_the_send_back_note(client, auth_headers, project):
+    """The annotate page loads the frame through GET /items/{id}; without the
+    note there, the curator's reason for sending it back never reaches the
+    annotator's screen."""
+    iid = _make_done_item(client, project["id"], auth_headers)
+    client.post(
+        f"/api/v1/items/{iid}/review",
+        json={"action": "send_back", "note": "left ear off"},
+        headers=auth_headers,
+    )
+
+    detail = client.get(f"/api/v1/items/{iid}", headers=auth_headers).json()
+
+    assert detail["status"] == "in_progress"
+    assert detail["review_note"] == "left ear off"

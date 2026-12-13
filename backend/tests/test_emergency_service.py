@@ -140,3 +140,174 @@ def test_request_code_sanitizes_config_email_before_send(capture_code, monkeypat
     emergency.request_code("owner@example.com")
     # The email service must receive the normalized address
     assert capture_code["to"] == "owner@example.com"
+
+
+# ---------- escalating cooldown: wrong guesses outlive the code ----------
+#
+# A 6-digit code allows 5 guesses, and a fresh code used to be available 60 s
+# later with the count back at zero: 7,200 guesses a day against 10**6 codes,
+# i.e. about a 0.7% chance per day of an attacker landing an admin session.
+
+
+class _Clock:
+    def __init__(self):
+        from datetime import UTC, datetime
+
+        self.now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def advance(self, seconds: float) -> None:
+        from datetime import timedelta
+
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = _Clock()
+    monkeypatch.setattr("app.services.emergency._now", lambda: c.now)
+    return c
+
+
+def _issued(capture_code, admin_email) -> str | None:
+    """Request a code; return it if one was actually generated and sent."""
+    from app.services import emergency
+
+    capture_code.clear()
+    emergency.request_code(admin_email)
+    return capture_code.get("code")
+
+
+def _wrong_guesses(admin_email, n: int) -> None:
+    from app.services import emergency
+
+    for _ in range(n):
+        assert emergency.verify_code(admin_email, "not-it") is None
+
+
+def test_exhausting_a_code_doubles_the_wait_for_the_next_one(
+    admin_email, capture_code, clock
+):
+    assert _issued(capture_code, admin_email) is not None
+    _wrong_guesses(admin_email, 5)
+
+    clock.advance(61)  # past the base cooldown of 60 s
+    assert _issued(capture_code, admin_email) is None
+    clock.advance(60)  # 121 s after the first code: past the doubled one
+    assert _issued(capture_code, admin_email) is not None
+
+
+def test_wrong_guesses_keep_accumulating_across_codes(admin_email, capture_code, clock):
+    _issued(capture_code, admin_email)
+    _wrong_guesses(admin_email, 5)
+    clock.advance(121)
+    assert _issued(capture_code, admin_email) is not None
+    _wrong_guesses(admin_email, 5)  # 10 wrong in total -> 60 s * 2**2 = 240 s
+
+    clock.advance(239)
+    assert _issued(capture_code, admin_email) is None
+    clock.advance(2)
+    assert _issued(capture_code, admin_email) is not None
+
+
+def test_guessing_fewer_than_the_cap_per_code_still_escalates(
+    admin_email, capture_code, clock
+):
+    """Stopping at 4 guesses never 'exhausts' a code, so the escalation has to
+    count wrong guesses, not exhausted codes."""
+    _issued(capture_code, admin_email)
+    _wrong_guesses(admin_email, 4)
+    clock.advance(61)
+    assert _issued(capture_code, admin_email) is not None  # 4 wrong: still 60 s
+    _wrong_guesses(admin_email, 1)  # the 5th wrong guess overall
+
+    clock.advance(61)
+    assert _issued(capture_code, admin_email) is None
+    clock.advance(60)
+    assert _issued(capture_code, admin_email) is not None
+
+
+def test_letting_a_code_expire_does_not_forget_the_wrong_guesses(
+    admin_email, capture_code, clock
+):
+    from app.services import emergency
+
+    _issued(capture_code, admin_email)
+    _wrong_guesses(admin_email, 5)
+    clock.advance(11 * 60)  # past the 10-minute TTL
+    assert emergency.verify_code(admin_email, "not-it") is None  # expired
+    assert _issued(capture_code, admin_email) is not None
+    _wrong_guesses(admin_email, 5)  # 10 wrong in total -> 240 s
+
+    clock.advance(121)
+    assert _issued(capture_code, admin_email) is None
+
+
+def test_the_escalated_wait_is_capped(admin_email, capture_code, clock, monkeypatch):
+    monkeypatch.setattr(settings, "EMERGENCY_CODE_MAX_COOLDOWN_SECONDS", 100)
+    _issued(capture_code, admin_email)
+    _wrong_guesses(admin_email, 5)  # would be 120 s uncapped
+
+    clock.advance(101)
+    assert _issued(capture_code, admin_email) is not None
+
+
+def test_a_successful_login_clears_the_wrong_guesses(admin_email, capture_code, clock):
+    from app.services import emergency
+
+    _issued(capture_code, admin_email)
+    _wrong_guesses(admin_email, 5)
+    clock.advance(121)
+    code = _issued(capture_code, admin_email)
+    assert emergency.verify_code(admin_email, code) is not None
+
+    assert _issued(capture_code, admin_email) is not None  # no wait at all
+    _wrong_guesses(admin_email, 5)
+    clock.advance(121)  # back to the first doubling, not the third
+    assert _issued(capture_code, admin_email) is not None
+
+
+def test_a_correct_code_still_works_after_earlier_wrong_guesses_on_older_codes(
+    admin_email, capture_code, clock
+):
+    """The per-code attempt cap restarts with each code; only the wait grows.
+    Otherwise 5 wrong guesses would lock the real admin out for good."""
+    from app.services import emergency
+
+    _issued(capture_code, admin_email)
+    _wrong_guesses(admin_email, 5)
+    clock.advance(121)
+    code = _issued(capture_code, admin_email)
+
+    user = emergency.verify_code(admin_email, code)
+
+    assert user is not None and user.role.value == "admin"
+
+
+def test_a_request_withheld_by_the_longer_wait_leaves_a_warning_in_the_log(
+    admin_email, capture_code, clock, caplog
+):
+    """The endpoint answers the same generic 200 whether or not a code went
+    out, so the server log is the only place the admin can find out why no
+    email arrived."""
+    _issued(capture_code, admin_email)
+    _wrong_guesses(admin_email, 5)
+    clock.advance(61)
+
+    with caplog.at_level("WARNING", logger="neolabel"):
+        assert _issued(capture_code, admin_email) is None
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "5 wrong" in warnings[0]  # how many guesses caused it
+    assert "59" in warnings[0]  # seconds still to wait: 120 - 61
+
+
+def test_an_ordinary_repeat_request_is_not_logged_as_a_warning(
+    admin_email, capture_code, clock, caplog
+):
+    _issued(capture_code, admin_email)
+
+    with caplog.at_level("WARNING", logger="neolabel"):
+        assert _issued(capture_code, admin_email) is None  # plain 60 s cooldown
+
+    assert [r for r in caplog.records if r.levelname == "WARNING"] == []

@@ -162,6 +162,29 @@ def find_item(iid: int) -> dict | None:
     return None
 
 
+def frame_path(pid: int, image_url: object) -> Path | None:
+    """The file an item's `payload.image_url` names, or None unless it lies
+    inside this project's own `frames/` directory.
+
+    `image_url` is untrusted: `POST /items/bulk` stores any payload, and any
+    signed-in user can create a project to call it on. This is the only place
+    allowed to turn one into a path — a plain `DATA_DIR / url` join follows
+    `..`, an absolute path replaces the root outright, and either one let an
+    annotator export or delete arbitrary files. Resolving before comparing
+    also covers symlinks. The file itself need not exist.
+    """
+    if not isinstance(image_url, str) or not image_url.startswith("/files/"):
+        return None
+    try:
+        base = (project_dir(pid) / "frames").resolve()
+        full = (_root() / image_url[len("/files/"):]).resolve()
+    except (OSError, ValueError):  # e.g. an embedded NUL byte
+        return None
+    if base not in full.parents:
+        return None
+    return full
+
+
 def delete_item(pid: int, iid: int) -> bool:
     """Remove item JSON, any per-user annotation files, and the on-disk frame if present."""
     removed = False
@@ -174,13 +197,12 @@ def delete_item(pid: int, iid: int) -> bool:
     ann_dir = _annotations_dir(pid)
     for a in ann_dir.glob(f"{iid}__*.json"):
         a.unlink()
-    # Wipe the frame file if it lives under DATA_DIR
+    # Wipe the frame file — only ever one inside this project's frames/.
     if item:
-        url = (item.get("payload") or {}).get("image_url")
-        if url and url.startswith("/files/"):
-            frame = _root() / url[len("/files/"):]
+        frame = frame_path(pid, (item.get("payload") or {}).get("image_url"))
+        if frame is not None:
             try:
-                if frame.is_file() and _root() in frame.parents:
+                if frame.is_file():
                     frame.unlink()
             except OSError:
                 pass
