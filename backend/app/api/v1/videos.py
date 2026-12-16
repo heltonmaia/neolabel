@@ -1,3 +1,5 @@
+import threading
+
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
 from app.core.deps import AdminUser
@@ -10,6 +12,13 @@ from app.services import user as user_service
 from app.services import video as video_service
 
 router = APIRouter()
+
+# One frame-writing job at a time, process-wide. The services assume it —
+# `extract_frames` clears and re-reads `frames/<name>/`, `import_images`
+# numbers from what is already there, `rotate_video` rewrites frames in
+# place — and it keeps a small host from running several ffmpeg at once. A
+# job that waits here holds a worker thread, never the event loop.
+_FRAME_JOB_LOCK = threading.Lock()
 
 
 def _require_project(project_id: int):
@@ -26,12 +35,16 @@ def _require_user(user_id: int):
     return user
 
 
+# The three ingest routes below are plain `def` on purpose. Each one runs
+# ffmpeg for about as long as the upload is long, and FastAPI only moves a
+# handler off the event loop when it is not a coroutine — as `async def` they
+# froze every other request until the import finished.
 @router.post(
     "/projects/{project_id}/videos",
     status_code=status.HTTP_201_CREATED,
     tags=["videos"],
 )
-async def upload_video(
+def upload_video(
     project_id: int,
     current_user: AdminUser,
     file: UploadFile = File(...),
@@ -44,15 +57,16 @@ async def upload_video(
     if assignee_id is not None:
         _require_user(assignee_id)
     try:
-        return video_service.extract_frames(
-            project_id,
-            file.file,
-            file.filename or "video",
-            fps,
-            rotation=rotation,
-            assignee_id=assignee_id,
-            resize_mode=resize_mode,
-        )
+        with _FRAME_JOB_LOCK:
+            return video_service.extract_frames(
+                project_id,
+                file.file,
+                file.filename or "video",
+                fps,
+                rotation=rotation,
+                assignee_id=assignee_id,
+                resize_mode=resize_mode,
+            )
     except ValueError as e:
         code = (
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
@@ -69,7 +83,7 @@ async def upload_video(
     status_code=status.HTTP_201_CREATED,
     tags=["videos"],
 )
-async def import_coco_pose(
+def import_coco_pose(
     project_id: int,
     current_user: AdminUser,
     file: UploadFile = File(...),
@@ -84,13 +98,14 @@ async def import_coco_pose(
     if assignee_id is not None:
         _require_user(assignee_id)
     try:
-        return import_coco_service.import_coco_pose(
-            project_id,
-            file.file,
-            file.filename or "import.zip",
-            uploader_id=current_user.id,
-            assignee_id=assignee_id,
-        )
+        with _FRAME_JOB_LOCK:
+            return import_coco_service.import_coco_pose(
+                project_id,
+                file.file,
+                file.filename or "import.zip",
+                uploader_id=current_user.id,
+                assignee_id=assignee_id,
+            )
     except ValueError as e:
         code = (
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
@@ -107,7 +122,7 @@ async def import_coco_pose(
     status_code=status.HTTP_201_CREATED,
     tags=["videos"],
 )
-async def import_images(
+def import_images(
     project_id: int,
     current_user: AdminUser,
     file: UploadFile = File(...),
@@ -123,13 +138,14 @@ async def import_images(
     if assignee_id is not None:
         _require_user(assignee_id)
     try:
-        return image_import_service.import_images(
-            project_id,
-            file.file,
-            file.filename or "images.zip",
-            assignee_id=assignee_id,
-            resize_mode=resize_mode,
-        )
+        with _FRAME_JOB_LOCK:
+            return image_import_service.import_images(
+                project_id,
+                file.file,
+                file.filename or "images.zip",
+                assignee_id=assignee_id,
+                resize_mode=resize_mode,
+            )
     except ValueError as e:
         code = (
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
@@ -230,7 +246,8 @@ def rotate_video(
             "degrees must be 90, 180, or 270",
         )
     try:
-        count = video_service.rotate_video(project_id, source_video, data.degrees)
+        with _FRAME_JOB_LOCK:
+            count = video_service.rotate_video(project_id, source_video, data.degrees)
     except RuntimeError as e:
         # ffmpeg failure — surface the message like upload_video does.
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(e))

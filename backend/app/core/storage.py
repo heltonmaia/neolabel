@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -41,10 +42,62 @@ def project_dir(pid: int) -> Path:
     return _projects_dir() / str(pid)
 
 
+# ---------- read cache ----------
+#
+# Every list endpoint walks a whole project directory, and opening each small
+# file is what that costs. The text of a file is therefore kept in memory and
+# reused for as long as a `stat` says the file is the one that was read: same
+# inode, size, mtime and ctime. A hit still parses the text again, so every
+# caller gets its own objects to change and write back.
+#
+# A stale hit would silently undo someone's work, so two rules keep it out,
+# and neither depends on who wrote the file — this process, a maintenance
+# script, or an editor:
+#   * ctime is part of the signature. A writer can set mtime; it cannot set
+#     ctime.
+#   * a file is only remembered once it has been quiet for _CACHE_SETTLE_NS.
+#     Timestamps are coarse, so a rewrite right after a read can carry the
+#     very same ones; a file that young is simply read again next time.
+# The `stat` comes before the read, so a file replaced in between is filed
+# under the old signature and misses on the next lookup.
+_CACHE_SETTLE_NS = 2_000_000_000
+_CACHE_MAX_FILES = 100_000
+_JSON_CACHE: dict[str, tuple[tuple[int, int, int, int], str]] = {}
+
+
+def _now_ns() -> int:
+    return time.time_ns()
+
+
+def _forget(path: Path) -> None:
+    _JSON_CACHE.pop(str(path), None)
+
+
+def _forget_tree(directory: Path) -> None:
+    prefix = str(directory) + os.sep
+    for key in [k for k in list(_JSON_CACHE) if k.startswith(prefix)]:
+        _JSON_CACHE.pop(key, None)
+
+
 def _read_json(path: Path, default: Any) -> Any:
-    if not path.exists():
+    key = str(path)
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        _JSON_CACHE.pop(key, None)
         return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    signature = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    hit = _JSON_CACHE.get(key)
+    if hit is not None and hit[0] == signature:
+        return json.loads(hit[1])
+    text = path.read_text(encoding="utf-8")
+    if max(st.st_mtime_ns, st.st_ctime_ns) + _CACHE_SETTLE_NS <= _now_ns():
+        if len(_JSON_CACHE) >= _CACHE_MAX_FILES:
+            _JSON_CACHE.clear()
+        _JSON_CACHE[key] = (signature, text)
+    else:
+        _JSON_CACHE.pop(key, None)
+    return json.loads(text)
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -99,6 +152,7 @@ def delete_emergency_code() -> None:
     f = _EMERGENCY_CODE_FILE()
     if f.exists():
         f.unlink()
+    _forget(f)
 
 
 # ---------- projects ----------
@@ -122,6 +176,7 @@ def delete_project(pid: int) -> None:
     d = project_dir(pid)
     if d.exists():
         shutil.rmtree(d)
+    _forget_tree(d)
 
 
 def list_projects() -> list[dict]:
@@ -193,10 +248,12 @@ def delete_item(pid: int, iid: int) -> bool:
     if f.exists():
         f.unlink()
         removed = True
+    _forget(f)
     # Wipe associated annotations
     ann_dir = _annotations_dir(pid)
     for a in ann_dir.glob(f"{iid}__*.json"):
         a.unlink()
+        _forget(a)
     # Wipe the frame file — only ever one inside this project's frames/.
     if item:
         frame = frame_path(pid, (item.get("payload") or {}).get("image_url"))
@@ -259,6 +316,7 @@ def delete_annotations_for_item(pid: int, iid: int) -> int:
     count = 0
     for a in d.glob(f"{iid}__*.json"):
         a.unlink()
+        _forget(a)
         count += 1
     return count
 

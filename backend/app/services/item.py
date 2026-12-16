@@ -531,6 +531,10 @@ def find_outliers(
     `assigned_to`.
     """
     out: list[dict] = []
+    # One directory listing for the whole scan. Looking each item up on its
+    # own (`find_any_annotation_for_item`) globs the directory per item, which
+    # made the scan quadratic in the size of the project.
+    annotations = latest_annotations_by_item(project_id)
     for item in storage.list_items(project_id):
         if item.get("status") not in (ItemStatus.done.value, ItemStatus.reviewed.value):
             continue
@@ -542,7 +546,7 @@ def find_outliers(
         if source_video is not None:
             if (item.get("payload") or {}).get("source_video") != source_video:
                 continue
-        ann = storage.find_any_annotation_for_item(project_id, item["id"])
+        ann = annotations.get(item["id"])
         if not ann:
             continue
         kps = (ann.get("value") or {}).get("keypoints") or []

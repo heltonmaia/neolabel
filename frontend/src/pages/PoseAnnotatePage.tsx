@@ -3,7 +3,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { me } from '@/api/auth';
 import { getProject } from '@/api/projects';
-import { deleteItem, getItem, listAllItems, reviewItem, saveAnnotation, type Item } from '@/api/items';
+import {
+  deleteItem,
+  getItem,
+  listAllItems,
+  reviewItem,
+  saveAnnotation,
+  type Item,
+  type ItemDetail,
+} from '@/api/items';
 import { frameUrl } from '@/lib/frameUrl';
 import BabyAvatar from '@/components/BabyAvatar';
 import RodentAvatar from '@/components/RodentAvatar';
@@ -99,6 +107,33 @@ function clampGroupDelta(
   };
 }
 
+// Shape of the ['items', projectId] query — shared with ProjectDetailPage.
+type ItemsCache = { total: number; items: Item[] };
+
+// Copy what the server now says about one item into the cached list, without
+// re-reading the list. Hands back the same object when nothing differs.
+function withItemState(list: ItemsCache | undefined, fresh: Item): ItemsCache | undefined {
+  if (!list) return list;
+  const at = list.items.findIndex((i) => i.id === fresh.id);
+  if (at < 0) return list;
+  const row = list.items[at];
+  if (
+    row.status === fresh.status &&
+    row.assigned_to === fresh.assigned_to &&
+    (row.review_note ?? null) === (fresh.review_note ?? null)
+  ) {
+    return list;
+  }
+  const items = list.items.slice();
+  items[at] = {
+    ...row,
+    status: fresh.status,
+    assigned_to: fresh.assigned_to,
+    review_note: fresh.review_note,
+  };
+  return { ...list, items };
+}
+
 export default function PoseAnnotatePage() {
   const { id, itemId } = useParams();
   const projectId = Number(id);
@@ -119,6 +154,16 @@ export default function PoseAnnotatePage() {
     queryFn: () => listAllItems(projectId),
   });
   const meQ = useQuery({ queryKey: ['me'], queryFn: me });
+
+  // The list is the Prev/Next queue. It used to be re-read after every
+  // keypoint save; once per frame is enough to keep the queue in step with
+  // what an admin assigns or takes away meanwhile.
+  const listedForRef = useRef(currentItemId);
+  useEffect(() => {
+    if (listedForRef.current === currentItemId) return;
+    listedForRef.current = currentItemId;
+    qc.invalidateQueries({ queryKey: ['items', projectId] });
+  }, [currentItemId, projectId, qc]);
 
   const schema: PoseSchema = (projectQ.data?.keypoint_schema ?? 'infant') as PoseSchema;
   const bundle = useMemo(() => getSchemaBundle(schema), [schema]);
@@ -214,6 +259,22 @@ export default function PoseAnnotatePage() {
     enabled: !!prev,
   });
 
+  // Warm the browser's image cache with the next frame, so moving on costs
+  // one small request instead of two in a row. The image only, on purpose:
+  // the page fills in the keypoints from whatever ['item', id] holds when a
+  // frame opens and does not look again, so a prefetched copy of the next
+  // item would be a frame's worth of time old by the moment it is used.
+  const nextFrameUrl = next
+    ? frameUrl(next.payload as { image_url?: string; frame_rev?: number })
+    : null;
+  const preloadRef = useRef<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (!nextFrameUrl) return;
+    const img = new Image();
+    img.src = nextFrameUrl;
+    preloadRef.current = img; // held until it has loaded
+  }, [nextFrameUrl]);
+
   // Autosave fires on every edit and the canvas draws from local state, so a
   // failed save looks exactly like a successful one: the dots stay put and the
   // annotator moves on. The realistic trigger is this app's own admin flow —
@@ -247,8 +308,22 @@ export default function PoseAnnotatePage() {
     },
     onSuccess: (_data, payload) => {
       setSaveError((cur) => (cur && cur.itemId !== payload.itemId ? cur : null));
-      qc.invalidateQueries({ queryKey: ['items', projectId] });
-      qc.invalidateQueries({ queryKey: ['item', payload.itemId] });
+      // A save can move the item along (pending → in_progress → done, or
+      // reviewed → done), and the review queue filters on that. Re-read this
+      // one item and copy its state into the cached list. Invalidating
+      // ['items', projectId] here re-read the whole project on every
+      // keypoint: 17 times per frame.
+      const asked = Date.now();
+      void qc
+        .invalidateQueries({ queryKey: ['item', payload.itemId], refetchType: 'all' })
+        .then(() => {
+          const state = qc.getQueryState<ItemDetail>(['item', payload.itemId]);
+          const fresh = state?.data;
+          // If the re-read failed, what is cached predates the save: leave
+          // the list as it is rather than write an older state over it.
+          if (!fresh || state.dataUpdatedAt < asked) return;
+          qc.setQueryData<ItemsCache>(['items', projectId], (list) => withItemState(list, fresh));
+        });
     },
     onError: (e, payload) => {
       const res = (e as { response?: { data?: { detail?: string }; status?: number } })?.response;
@@ -274,7 +349,6 @@ export default function PoseAnnotatePage() {
   // ProjectDetailPage uses, so its cards refresh immediately when we return.
   // After delete, jump to the next item in the cohort (or previous, or back
   // to the project page) so an admin cleaning bad images stays in flow.
-  type ItemsCache = { total: number; items: Item[] };
   const removeItem = useMutation({
     mutationFn: (id: number) => deleteItem(id),
     onMutate: async (id) => {

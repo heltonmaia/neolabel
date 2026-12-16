@@ -716,3 +716,57 @@ def test_item_detail_carries_the_send_back_note(client, auth_headers, project):
 
     assert detail["status"] == "in_progress"
     assert detail["review_note"] == "left ear off"
+
+
+def test_outlier_scan_lists_the_annotations_directory_once(
+    client, auth_headers, project, monkeypatch
+):
+    """The scan looked each item's annotation up with its own directory glob,
+    so its cost grew with the square of the project — 735 frames took over a
+    second. One listing serves the whole scan, and the newest annotation of
+    an item still wins."""
+    from pathlib import Path
+
+    from app.core import storage
+
+    pid = project["id"]
+    client.post(
+        f"/api/v1/projects/{pid}/items/bulk",
+        json={"items": [{"payload": {"image_url": f"/{n}.jpg"}} for n in range(8)]},
+        headers=auth_headers,
+    )
+    ids = [
+        i["id"]
+        for i in client.get(f"/api/v1/projects/{pid}/items", headers=auth_headers).json()["items"]
+    ]
+    for iid in ids:
+        kps = _mirror_kps() if iid == ids[-1] else _coco_kps()
+        client.put(
+            f"/api/v1/items/{iid}/annotation", json={"value": {"keypoints": kps}}, headers=auth_headers
+        )
+    # A second, older annotation file for the mirrored item — clean, and
+    # filed under another annotator. It must not be the one the scan reads.
+    storage.save_annotation(
+        pid,
+        {
+            "item_id": ids[-1],
+            "annotator_id": 999,
+            "value": {"keypoints": _coco_kps()},
+            "updated_at": "2020-01-01T00:00:00+00:00",
+        },
+    )
+
+    listings: list[str] = []
+    real_glob = Path.glob
+
+    def counting(self, pattern, **kwargs):
+        if self.name == "annotations":
+            listings.append(pattern)
+        return real_glob(self, pattern, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", counting)
+    r = client.get(f"/api/v1/projects/{pid}/items/outliers", headers=auth_headers)
+
+    assert r.status_code == 200, r.text
+    assert [it["id"] for it in r.json()["items"]] == [ids[-1]]
+    assert listings == ["*.json"]

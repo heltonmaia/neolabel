@@ -158,6 +158,14 @@ data/
   `app/core/storage.py`).
 - **Single-process only.** Multiple worker processes require file locks
   or a migration to a real database — do not scale out without one.
+- **Reads are cached in memory, and the files stay the source of
+  truth.** `storage` keeps the text of each JSON file it has read and
+  reuses it only while a `stat` shows the same inode, size, mtime and
+  ctime; a file is not remembered until it has been left untouched for
+  two seconds, so a rewrite in the same timestamp tick as a read cannot
+  hide. Nothing has to be told about a change: a maintenance script,
+  a restore or a hand edit under `DATA_DIR` is picked up on the next
+  read, with no restart. Every read still returns fresh objects.
 - **`allowlist.json`** (a list of `{email, role, name}`) lives
   **outside** `DATA_DIR`, at `ACCESS_ALLOWLIST_FILE` (default
   `../allowlist.json`, relative to the backend's working directory —
@@ -408,6 +416,10 @@ accepted anywhere in the system anymore.
   every extracted frame unassigned (admin-pool only). The original is
   kept under `_videos/` only when FFmpeg could read it; a file that
   fails extraction is removed again.
+- The three ingest routes (`/videos`, `/import-images`, `/import-coco`)
+  and `/videos/{source}/rotate` are **frame-writing jobs: they run one
+  at a time**, process-wide, and off the event loop. A second one waits
+  for the first; every other request keeps being served meanwhile.
 - `POST   /projects/{id}/import-images` — admin-only, pose projects only
   (400 otherwise); form(`file`, `assignee_id?`, `resize_mode` ∈
   {`pad`, `stretch`}, default `pad`). Streams an image ZIP to disk in
