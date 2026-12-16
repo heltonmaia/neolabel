@@ -134,5 +134,5 @@ export function useConfirm() {
     </div>
   ) : null;
 
-  return { ask, dialog, isOpen: !!state };
+  return { ask, close, dialog, isOpen: !!state };
 }

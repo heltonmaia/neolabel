@@ -177,6 +177,14 @@ export default function PoseAnnotatePage() {
   // parallel `out_of_frame` boolean array on the annotation value, so the
   // backend can tell them apart from "not yet labeled".
   const [outOfFrame, setOutOfFrame] = useState<Set<number>>(() => new Set());
+  // The frame that `keypoints` / `outOfFrame` belong to. This component does
+  // NOT remount when you walk to the next frame: the URL param changes first
+  // and the pose follows once the frame has been read. In between, the state
+  // above is still the previous frame's, and since every save sends the whole
+  // pose, one write in that gap put it on the new frame. So nothing is drawn
+  // and nothing may be written until `ready`.
+  const [openItemId, setOpenItemId] = useState<number | null>(null);
+  const ready = openItemId === currentItemId;
   const [orderMode, setOrderMode] = useState<OrderMode>(() => {
     const saved = typeof window !== 'undefined' ? localStorage.getItem(ORDER_STORAGE_KEY) : null;
     return saved && saved in ORDERINGS ? (saved as OrderMode) : 'top';
@@ -200,7 +208,9 @@ export default function PoseAnnotatePage() {
   const imgRef = useRef<HTMLImageElement>(null);
   const draggingRef = useRef<DragState | null>(null);
   const nudgeTimerRef = useRef<number | null>(null);
-  const saveDebounceRef = useRef<number | null>(null);
+  // The nudge whose debounced save has not been sent yet. It holds the pose
+  // and its frame, so it cannot pick up another frame's when the timer fires.
+  const pendingNudgeRef = useRef<{ timer: number; payload: SavePayload } | null>(null);
   // Guards against rapid-fire clicks / keyboard repeat on Prev/Next: we
   // skip a nav if one was fired within the last ~120ms. Keeps the view
   // from queueing up a backlog of URL changes that can render out of order.
@@ -252,7 +262,6 @@ export default function PoseAnnotatePage() {
   const next = idx >= 0 && idx < cohort.length - 1 ? cohort[idx + 1] : null;
 
   // Kept warm so the "Copy previous pose" button can act instantly.
-  // Reuses the same cache key as itemQ, so backtracking is free.
   const prevItemQ = useQuery({
     queryKey: ['item', prev?.id],
     queryFn: () => getItem(prev!.id),
@@ -260,10 +269,9 @@ export default function PoseAnnotatePage() {
   });
 
   // Warm the browser's image cache with the next frame, so moving on costs
-  // one small request instead of two in a row. The image only, on purpose:
-  // the page fills in the keypoints from whatever ['item', id] holds when a
-  // frame opens and does not look again, so a prefetched copy of the next
-  // item would be a frame's worth of time old by the moment it is used.
+  // one small request instead of two in a row. The image only: a frame opens
+  // on a copy read after it was opened (see `fetched` below), so prefetching
+  // the item itself would not save that request.
   const nextFrameUrl = next
     ? frameUrl(next.payload as { image_url?: string; frame_rev?: number })
     : null;
@@ -281,16 +289,16 @@ export default function PoseAnnotatePage() {
   // reassigning a video out from under someone with a frame open makes
   // `_require_item_access` 404 every later save. 401 at least logs them out via
   // the axios interceptor; 404/500/offline used to produce nothing at all.
-  // Hence a sticky banner, and a retry that replays the last payload.
+  // Hence a sticky banner, and a retry.
   //
-  // The payload carries its own `itemId` rather than closing over
-  // `currentItemId`. This component does NOT remount when you walk to the next
-  // frame — the URL param changes and an effect resets the per-item state — so
-  // a Retry pressed on frame B would otherwise PUT frame A's keypoints onto
-  // frame B. `saveError` is tagged with the same id, so the pill can say which
-  // frame is unsaved instead of silently re-pointing at the current one.
-  const [saveError, setSaveError] = useState<{ itemId: number; message: string } | null>(null);
-  const lastSaveRef = useRef<SavePayload | null>(null);
+  // `unsavedRef` holds, per frame, the newest pose the server has not
+  // confirmed. Per frame, because the annotator keeps working after a failure:
+  // a single "last payload" was overwritten by the next frame's save, so Retry
+  // re-sent that one and dropped the pose that had actually failed. Newest,
+  // because a save carries the whole pose: once a later one exists, an older
+  // one that fails no longer matters, and re-sending it would undo work.
+  const unsavedRef = useRef(new Map<number, SavePayload>());
+  const [saveErrors, setSaveErrors] = useState<Record<number, string>>({});
 
   const save = useMutation({
     mutationFn: (payload: SavePayload) => {
@@ -303,11 +311,11 @@ export default function PoseAnnotatePage() {
         out_of_frame: oofArr,
       });
     },
-    onMutate: (payload) => {
-      lastSaveRef.current = payload;
-    },
     onSuccess: (_data, payload) => {
-      setSaveError((cur) => (cur && cur.itemId !== payload.itemId ? cur : null));
+      if (unsavedRef.current.get(payload.itemId) === payload) {
+        unsavedRef.current.delete(payload.itemId);
+        setSaveErrors(({ [payload.itemId]: _saved, ...rest }) => rest);
+      }
       // A save can move the item along (pending → in_progress → done, or
       // reviewed → done), and the review queue filters on that. Re-read this
       // one item and copy its state into the cached list. Invalidating
@@ -326,17 +334,50 @@ export default function PoseAnnotatePage() {
         });
     },
     onError: (e, payload) => {
+      if (unsavedRef.current.get(payload.itemId) !== payload) return;
       const res = (e as { response?: { data?: { detail?: string }; status?: number } })?.response;
-      setSaveError({
-        itemId: payload.itemId,
-        message:
-          res?.data?.detail ??
-          (res?.status === 404
-            ? 'This frame is no longer assigned to you — an admin may have reassigned it.'
-            : 'Could not reach the server.'),
-      });
+      const message =
+        res?.data?.detail ??
+        (res?.status === 404
+          ? 'This frame is no longer assigned to you — an admin may have reassigned it.'
+          : 'Could not reach the server.');
+      setSaveErrors((cur) => ({ ...cur, [payload.itemId]: message }));
     },
   });
+
+  function send(payload: SavePayload) {
+    unsavedRef.current.set(payload.itemId, payload);
+    save.mutate(payload);
+  }
+
+  // Every edit is saved through here.
+  function persist(kps: KeypointsMap, oof: Set<number>) {
+    // A nudge still waiting for its timer is already part of this pose, and
+    // would overwrite it with the older one.
+    if (pendingNudgeRef.current) {
+      clearTimeout(pendingNudgeRef.current.timer);
+      pendingNudgeRef.current = null;
+    }
+    send({ itemId: currentItemId, kps, oof });
+  }
+
+  function flushNudge() {
+    const pending = pendingNudgeRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingNudgeRef.current = null;
+    send(pending.payload);
+  }
+
+  // Leaving a frame, for another one or for another page: send a waiting nudge
+  // now. And drop a dialog opened on that frame — its answer would be applied
+  // to a frame that is no longer on screen (the browser's Back button works
+  // while it is open).
+  useEffect(() => {
+    confirm.close();
+    return () => flushNudge();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentItemId]);
 
   // Curation: admin or project owner can approve / send back. Only meaningful
   // when the item is at least 'done' — partial work isn't reviewable.
@@ -450,13 +491,26 @@ export default function PoseAnnotatePage() {
     );
   }
 
-  // Load saved annotation (if any) or reset to empty when the item changes.
+  // Open the frame: put its saved annotation (if any) on the canvas.
   // Template reuse is now manual — see copyPreviousPose below.
+  //
+  // `isFetchedAfterMount` turns true once the item has been read since this
+  // frame became the current one. The cached copy from an earlier visit is
+  // not enough: it may predate someone else's change or a save of ours that
+  // was still on its way, and the next edit would write it back. (It also
+  // turns true when that read fails, and then the cached copy has to do.)
+  const fetched =
+    !!projectQ.data && itemQ.data?.id === currentItemId && itemQ.isFetchedAfterMount;
   useEffect(() => {
-    if (itemQ.data?.id !== currentItemId) return;
+    if (!fetched || ready) return;
 
-    if (itemQ.data.annotation) {
-      const existing = itemQ.data.annotation.value as
+    const unsaved = unsavedRef.current.get(currentItemId);
+    if (unsaved) {
+      // Ours, and newer than what the server just said.
+      setKeypoints(unsaved.kps);
+      setOutOfFrame(unsaved.oof);
+    } else {
+      const existing = itemQ.data?.annotation?.value as
         | { keypoints?: KeypointValue[]; out_of_frame?: boolean[] }
         | undefined;
       const m = emptyKeypoints(schemaKps);
@@ -473,17 +527,17 @@ export default function PoseAnnotatePage() {
       }
       setKeypoints(m);
       setOutOfFrame(oof);
-      historyRef.current = [];
-      setCurrentKp(sequence[0]);
-      return;
     }
-
-    setKeypoints(emptyKeypoints(schemaKps));
-    setOutOfFrame(new Set());
-    historyRef.current = [];
     setCurrentKp(sequence[0]);
+    setOpenItemId(currentItemId);
+
+    // Undo steps, a run of nudges and a drag all belong to the frame we left.
+    historyRef.current = [];
+    draggingRef.current = null;
+    if (nudgeTimerRef.current !== null) clearTimeout(nudgeTimerRef.current);
+    nudgeTimerRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentItemId, itemQ.data?.id, schema]);
+  }, [currentItemId, fetched, ready]);
 
   function pushHistory() {
     historyRef.current.push({ kps: { ...keypoints }, oof: new Set(outOfFrame) });
@@ -526,7 +580,7 @@ export default function PoseAnnotatePage() {
       setOutOfFrame(nextOof);
     }
     setKeypoints(nextMap);
-    save.mutate({ itemId: currentItemId, kps: nextMap, oof: nextOof });
+    persist(nextMap, nextOof);
     advanceAfterPlace(nextMap, nextOof, currentKp);
   }
 
@@ -537,7 +591,7 @@ export default function PoseAnnotatePage() {
     nextOof.add(currentKp);
     setKeypoints(nextMap);
     setOutOfFrame(nextOof);
-    save.mutate({ itemId: currentItemId, kps: nextMap, oof: nextOof });
+    persist(nextMap, nextOof);
     advanceAfterPlace(nextMap, nextOof, currentKp);
   }
 
@@ -595,7 +649,7 @@ export default function PoseAnnotatePage() {
       setOutOfFrame(nextOof);
     }
     setKeypoints(nextMap);
-    save.mutate({ itemId: currentItemId, kps: nextMap, oof: nextOof });
+    persist(nextMap, nextOof);
   }
 
   function clearAll() {
@@ -610,7 +664,7 @@ export default function PoseAnnotatePage() {
         const o = new Set<number>();
         setKeypoints(m);
         setOutOfFrame(o);
-        save.mutate({ itemId: currentItemId, kps: m, oof: o });
+        persist(m, o);
         setCurrentKp(0);
       },
     });
@@ -642,7 +696,7 @@ export default function PoseAnnotatePage() {
       }
       setKeypoints(m);
       setOutOfFrame(o);
-      save.mutate({ itemId: currentItemId, kps: m, oof: o });
+      persist(m, o);
       setCurrentKp(sequence[0]);
     };
     const hasPlaced = Object.values(keypoints).some((v) => v && v[2] > 0);
@@ -663,7 +717,7 @@ export default function PoseAnnotatePage() {
     if (!prev) return;
     setKeypoints(prev.kps);
     setOutOfFrame(prev.oof);
-    save.mutate({ itemId: currentItemId, kps: prev.kps, oof: prev.oof });
+    persist(prev.kps, prev.oof);
   }
 
   // Rapid Shift+Arrow presses coalesce into one undo step and one save:
@@ -678,20 +732,18 @@ export default function PoseAnnotatePage() {
       nudgeTimerRef.current = null;
     }, 500);
 
-    setKeypoints((prev) => {
-      const clamped = clampGroupDelta(prev, dx, dy, img.naturalWidth, img.naturalHeight);
-      if (clamped.dx === 0 && clamped.dy === 0) return prev;
-      return translateAll(prev, clamped.dx, clamped.dy, schemaKps);
-    });
+    const clamped = clampGroupDelta(keypoints, dx, dy, img.naturalWidth, img.naturalHeight);
+    const moved =
+      clamped.dx === 0 && clamped.dy === 0
+        ? keypoints
+        : translateAll(keypoints, clamped.dx, clamped.dy, schemaKps);
+    setKeypoints(moved);
 
-    if (saveDebounceRef.current !== null) clearTimeout(saveDebounceRef.current);
-    saveDebounceRef.current = window.setTimeout(() => {
-      setKeypoints((latest) => {
-        save.mutate({ itemId: currentItemId, kps: latest, oof: outOfFrame });
-        return latest;
-      });
-      saveDebounceRef.current = null;
-    }, 400);
+    if (pendingNudgeRef.current) clearTimeout(pendingNudgeRef.current.timer);
+    pendingNudgeRef.current = {
+      timer: window.setTimeout(flushNudge, 400),
+      payload: { itemId: currentItemId, kps: moved, oof: outOfFrame },
+    };
   }
 
   useEffect(() => {
@@ -705,6 +757,10 @@ export default function PoseAnnotatePage() {
       // Navigate items
       if (e.key === ']' && next) return goTo(next.id);
       if (e.key === '[' && prev) return goTo(prev.id);
+
+      // Everything below acts on the pose, which is still the previous
+      // frame's until this one has loaded.
+      if (!ready) return;
 
       // Switch keypoint (walks the current ordering)
       if (e.key === 'Tab') {
@@ -787,14 +843,11 @@ export default function PoseAnnotatePage() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentKp, keypoints, outOfFrame, prev, next, cursor, keyboardMode, confirm.isOpen, canReview, itemQ.data?.status]);
+  }, [ready, currentItemId, currentKp, keypoints, outOfFrame, prev, next, cursor, keyboardMode, confirm.isOpen, canReview, itemQ.data?.status]);
 
   if (itemQ.isLoading || projectQ.isLoading) return <p className="p-6">Loading…</p>;
   if (!itemQ.data || !projectQ.data) return <p className="p-6">Not found.</p>;
-  // Belt-and-suspenders: if the cached data is for a different frame (can
-  // happen in the tick between URL change and query refetch settling),
-  // show Loading rather than painting the wrong image with the new header.
-  if (itemQ.data.id !== currentItemId) return <p className="p-6">Loading…</p>;
+  if (!ready) return <p className="p-6">Loading…</p>;
 
   const item = itemQ.data;
   const project = projectQ.data;
@@ -812,6 +865,14 @@ export default function PoseAnnotatePage() {
   const oofCount = outOfFrame.size;
   const doneCount = placedCount + oofCount;
   const isComplete = doneCount === N;
+
+  const unsavedIds = Object.keys(saveErrors).map(Number);
+  const unsavedLabel =
+    unsavedIds.length > 1
+      ? `${unsavedIds.length} frames not saved`
+      : unsavedIds[0] === currentItemId
+        ? 'Not saved'
+        : `Frame #${unsavedIds[0]} not saved`;
 
   return (
     <div className="max-w-7xl mx-auto p-4 space-y-4">
@@ -876,23 +937,26 @@ export default function PoseAnnotatePage() {
               Review queue {reviewMode ? 'on' : 'off'}
             </button>
           )}
-          {saveError ? (
+          {unsavedIds.length > 0 ? (
             <span
               className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-semibold border border-red-300 bg-red-50 text-red-700"
               role="alert"
-              title={saveError.message}
+              title={unsavedIds.map((i) => `Frame #${i}: ${saveErrors[i]}`).join('\n')}
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 9v4" />
                 <path d="M12 17h.01" />
                 <circle cx="12" cy="12" r="9" />
               </svg>
-              {saveError.itemId === currentItemId
-                ? 'Not saved'
-                : `Frame #${saveError.itemId} not saved`}
+              {unsavedLabel}
               <button
                 type="button"
-                onClick={() => lastSaveRef.current && save.mutate(lastSaveRef.current)}
+                onClick={() => {
+                  for (const i of unsavedIds) {
+                    const payload = unsavedRef.current.get(i);
+                    if (payload) send(payload);
+                  }
+                }}
                 disabled={save.isPending}
                 className="ml-1 underline underline-offset-2 hover:no-underline disabled:opacity-50"
               >
@@ -1033,7 +1097,7 @@ export default function PoseAnnotatePage() {
                       if (drag?.moved) {
                         // read latest state via functional setter, then persist
                         setKeypoints((latest) => {
-                          save.mutate({ itemId: currentItemId, kps: latest, oof: outOfFrame });
+                          persist(latest, outOfFrame);
                           return latest;
                         });
                       } else {

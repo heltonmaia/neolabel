@@ -105,6 +105,24 @@ subject is genuinely outside the image, which is why the field exists.
 
 Non-pose item types are `done` on any save.
 
+### Annotation page: what autosave guarantees
+The page saves the whole pose on every edit, so a pose paired with the
+wrong frame overwrites real work. Therefore:
+- **A pose is only ever saved to the frame it was drawn on**, including
+  one whose save is still waiting (the group nudge is debounced) when
+  the annotator moves on or leaves the page.
+- **A frame opens on the server's current copy**, read after the frame
+  was opened, never on one remembered from an earlier visit. Until it
+  arrives nothing can be edited. If that read fails, the last known
+  copy is shown; offline, the frame waits for the connection.
+- **An edit the server has not confirmed is kept per frame** while the
+  page is open, and shown when the annotator returns to that frame. The
+  "not saved" notice counts every such frame, and Retry sends each
+  one's latest pose to its own frame.
+
+Not covered: two people editing the same frame at the same time. The
+last save wins.
+
 ### Keypoint schemas (`pose_detection`)
 
 Every pose project carries a `keypoint_schema` field on
