@@ -345,9 +345,35 @@ export default function PoseAnnotatePage() {
     },
   });
 
+  // One save at a time per frame. Requests sent together may reach the server
+  // in any order, and as each carries the whole pose, an older one landing
+  // last undid the newer. An edit made while a save is on its way waits in
+  // `unsavedRef`; when that save settles, only the newest pose goes next.
+  // The entry is the running chain, so `allSaved` can wait for it.
+  const savingRef = useRef(new Map<number, Promise<void>>());
+
   function send(payload: SavePayload) {
-    unsavedRef.current.set(payload.itemId, payload);
-    save.mutate(payload);
+    const { itemId } = payload;
+    unsavedRef.current.set(itemId, payload);
+    if (savingRef.current.has(itemId)) return;
+    const run = async () => {
+      let sent: SavePayload | undefined;
+      let newest: SavePayload | undefined = payload;
+      while (newest && newest !== sent) {
+        sent = newest;
+        // onSuccess drops the entry, onError keeps it for Retry.
+        await save.mutateAsync(sent).catch(() => {});
+        newest = unsavedRef.current.get(itemId);
+      }
+      savingRef.current.delete(itemId);
+    };
+    savingRef.current.set(itemId, run());
+  }
+
+  /** Wait for this frame's saves; false if its newest pose did not make it. */
+  async function allSaved(itemId: number): Promise<boolean> {
+    await savingRef.current.get(itemId);
+    return !unsavedRef.current.has(itemId);
   }
 
   // Every edit is saved through here.
@@ -436,12 +462,27 @@ export default function PoseAnnotatePage() {
   }
   const [showSendBack, setShowSendBack] = useState(false);
   const [reviewNoteInput, setReviewNoteInput] = useState('');
+  //
+  // Any save puts the item back to done / in_progress, so one landing after
+  // the review silently undid it. Hence the wait; and when the save failed
+  // there is no review either: it would approve a pose other than the one on
+  // screen. The "Not saved" pill is already up in that case.
   const reviewMut = useMutation({
-    mutationFn: (p: { action: 'approve' | 'unapprove' | 'send_back'; note?: string }) =>
-      reviewItem(currentItemId, p.action, p.note),
-    onSuccess: () => {
+    mutationFn: async (p: {
+      itemId: number;
+      action: 'approve' | 'unapprove' | 'send_back';
+      note?: string;
+    }) => {
+      flushNudge();
+      const edited = unsavedRef.current.has(p.itemId);
+      if (!(await allSaved(p.itemId))) throw new Error('The last edit is not saved');
+      // The save itself has just undone the approval; asking again is a 409.
+      if (edited && p.action === 'unapprove') return;
+      await reviewItem(p.itemId, p.action, p.note);
+    },
+    onSuccess: (_data, { itemId: reviewedId }) => {
       qc.invalidateQueries({ queryKey: ['items', projectId] });
-      qc.invalidateQueries({ queryKey: ['item', currentItemId] });
+      qc.invalidateQueries({ queryKey: ['item', reviewedId] });
       setShowSendBack(false);
       setReviewNoteInput('');
     },
@@ -465,7 +506,7 @@ export default function PoseAnnotatePage() {
       if (ix >= 0 && ix < cohort.length - 1) nextTargetId = cohort[ix + 1].id;
     }
     reviewMut.mutate(
-      { action },
+      { itemId: currentItemId, action },
       {
         onSuccess: () => {
           if (reviewMode && nextTargetId !== null) {
@@ -480,7 +521,7 @@ export default function PoseAnnotatePage() {
     const nextTargetId =
       ix >= 0 && ix < cohort.length - 1 ? cohort[ix + 1].id : null;
     reviewMut.mutate(
-      { action: 'send_back', note },
+      { itemId: currentItemId, action: 'send_back', note },
       {
         onSuccess: () => {
           if (reviewMode && nextTargetId !== null) {

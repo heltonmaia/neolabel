@@ -62,8 +62,17 @@ export async function getItem(id: number) {
   return data;
 }
 
+// The pose page sends one save at a time per frame, so one that never gets an
+// answer (a dropped connection) would hold back every later edit of the frame.
+// Past this limit it counts as failed and the newest pose goes next.
+const SAVE_TIMEOUT_MS = 20_000;
+
 export async function saveAnnotation(itemId: number, value: Record<string, unknown>) {
-  const { data } = await api.put<Annotation>(`/items/${itemId}/annotation`, { value });
+  const { data } = await api.put<Annotation>(
+    `/items/${itemId}/annotation`,
+    { value },
+    { timeout: SAVE_TIMEOUT_MS },
+  );
   return data;
 }
 

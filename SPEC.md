@@ -119,6 +119,13 @@ wrong frame overwrites real work. Therefore:
   page is open, and shown when the annotator returns to that frame. The
   "not saved" notice counts every such frame, and Retry sends each
   one's latest pose to its own frame.
+- **The newest pose of a frame is the one that stays.** A frame has at
+  most one save on its way; edits made meanwhile wait, and only the
+  newest of them is sent next. A save with no answer after 20 s counts
+  as failed.
+- **A review action applies to the pose on screen.** Approve, undo
+  approval and send back wait for the frame's saves, and are not sent
+  when the last one failed.
 
 Not covered: two people editing the same frame at the same time. The
 last save wins.
