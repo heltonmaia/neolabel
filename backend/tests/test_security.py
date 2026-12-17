@@ -38,7 +38,9 @@ def test_decode_invalid_token_returns_none():
 
 
 def test_decode_wrong_signature_returns_none():
-    # Tamper: flip last char
-    token = create_access_token("42")
-    tampered = token[:-1] + ("A" if token[-1] != "A" else "B")
+    # Change the first character of the signature, not the last: the last one
+    # also carries two padding bits, so swapping it can leave the very same
+    # signature behind (about 1 token in 16).
+    head, signature = create_access_token("42").rsplit(".", 1)
+    tampered = f"{head}.{'A' if signature[0] != 'A' else 'B'}{signature[1:]}"
     assert decode_token(tampered) is None
