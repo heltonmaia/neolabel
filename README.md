@@ -145,20 +145,42 @@ The domain model, the API and the storage rules are in
 
 ## Cite
 
-If you use NeoLabel in academic work, please cite it. GitHub's **Cite this
-repository** button gives the APA and BibTeX entries from
-[CITATION.cff](./CITATION.cff), or copy this one:
+**The software.** If you use NeoLabel in academic work, please cite it.
+GitHub's **Cite this repository** button gives the APA and BibTeX entries
+from [CITATION.cff](./CITATION.cff), or copy this one:
 
 ```bibtex
 @software{maia_neolabel_2026,
-  author  = {Maia, Helton and Tavares Filho, Marcos Aur{\'e}lio},
-  title   = {{NeoLabel}: Video-based pose annotation for research},
-  year    = {2026},
-  version = {0.1.0},
-  url     = {https://github.com/heltonmaia/neolabel},
-  license = {Apache-2.0}
+  author    = {Maia, Helton and {Tavares Filho}, Marcos Aur{\'e}lio},
+  title     = {{NeoLabel}: Video-based pose annotation for research},
+  year      = {2026},
+  version   = {0.1.0},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.21881448},
+  url       = {https://doi.org/10.5281/zenodo.21881448},
+  license   = {Apache-2.0}
 }
 ```
+
+**The dataset.** NeoLabel was built to annotate our neonatal pose dataset,
+published on [PhysioNet](https://doi.org/10.13026/2wx5-1557) (3,079
+face-blurred frames with 17 keypoints, credentialed access). If you use the
+data, cite it as well:
+
+```bibtex
+@misc{maia_neonatal_pose_2026,
+  author    = {Maia, Helton and Fernandes, Aline and {Tavares Filho}, Marcos Aur{\'e}lio and Ribeiro, Simone and Rodrigues-Machado, Maria da Gl{\'o}ria and Pereira, Silvana and Leao, Richardson},
+  title     = {Face-blurred neonatal image dataset with 17 keypoint annotations for pose estimation in intensive care},
+  year      = {2026},
+  version   = {1.0.0},
+  publisher = {PhysioNet},
+  doi       = {10.13026/2wx5-1557},
+  url       = {https://doi.org/10.13026/2wx5-1557}
+}
+```
+
+PhysioNet also asks for its own standard citation, given on the dataset
+page.
 
 ## License and authors
 

@@ -1,7 +1,8 @@
 cff-version: 1.2.0
 title: NeoLabel
 version: 0.1.0
-date-released: 2026-05-15
+doi: 10.5281/zenodo.21881448
+date-released: 2026-08-11
 message: >-
   If you use this software in academic work, please cite it as below.
 type: software
@@ -12,8 +13,7 @@ authors:
     affiliation: Universidade Federal do Rio Grande do Norte
     orcid: "https://orcid.org/0000-0003-2280-8062"
   - given-names: Marcos Aurélio
-    family-names: Tavares
-    name-suffix: Filho
+    family-names: Tavares Filho
     affiliation: Universidade Federal do Rio Grande do Norte
     orcid: "https://orcid.org/0009-0002-2548-2491"
 url: "https://github.com/heltonmaia/neolabel"
@@ -34,3 +34,23 @@ keywords:
   - elevated-plus-maze
   - machine-learning
   - dataset-tools
+references:
+  - type: data
+    title: >-
+      Face-blurred neonatal image dataset with 17 keypoint annotations
+      for pose estimation in intensive care
+    version: 1.0.0
+    doi: 10.13026/2wx5-1557
+    url: "https://doi.org/10.13026/2wx5-1557"
+    date-released: 2026-12-10
+    publisher:
+      name: PhysioNet
+    notes: Annotated with NeoLabel.
+    authors:
+      - {given-names: Helton, family-names: Maia}
+      - {given-names: Aline, family-names: Fernandes}
+      - {given-names: Marcos Aurélio, family-names: Tavares Filho}
+      - {given-names: Simone, family-names: Ribeiro}
+      - {given-names: Maria da Glória, family-names: Rodrigues-Machado}
+      - {given-names: Silvana, family-names: Pereira}
+      - {given-names: Richardson, family-names: Leao}
