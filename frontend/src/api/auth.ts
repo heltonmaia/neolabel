@@ -1,3 +1,4 @@
+import { useAuth } from '@/stores/auth';
 import { api } from './client';
 
 export interface User {
@@ -27,6 +28,16 @@ export async function loginWithGoogle(credential: string) {
     { credential },
   );
   return data;
+}
+
+/**
+ * Sign out here and drop the HttpOnly cookie that lets this browser load
+ * frames, which only the server can clear. Offline, the cookie stays until
+ * the session expires; the page signs out either way.
+ */
+export function signOut() {
+  api.post('/auth/logout').catch(() => {});
+  useAuth.getState().logout();
 }
 
 export async function me() {

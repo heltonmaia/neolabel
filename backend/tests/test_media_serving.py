@@ -1,7 +1,7 @@
 """GET /files/... is served from the app's own origin, where the SPA keeps the
 session token in localStorage. A video upload is stored under whatever suffix
 the file came with, so the route must never hand a browser something it would
-render as a document."""
+render as a document. (Who may call it at all: test_media_access.py.)"""
 
 from __future__ import annotations
 
@@ -16,6 +16,14 @@ def media_root(tmp_path, monkeypatch) -> Path:
     # main.py binds its media root once, at import time.
     monkeypatch.setattr("app.main._data_dir", tmp_path)
     return tmp_path
+
+
+@pytest.fixture
+def project_1(client, admin_headers) -> None:
+    r = client.post(
+        "/api/v1/projects", json={"name": "p", "type": "pose_detection"}, headers=admin_headers
+    )
+    assert r.json()["id"] == 1
 
 
 def _put(root: Path, rel: str, content: bytes) -> None:
@@ -36,10 +44,12 @@ def _put(root: Path, rel: str, content: bytes) -> None:
         "frames/clip/f_000001.svg",
     ],
 )
-def test_anything_a_browser_could_render_as_a_document_is_a_download(client, media_root, rel):
+def test_anything_a_browser_could_render_as_a_document_is_a_download(
+    client, admin_headers, media_root, project_1, rel
+):
     _put(media_root, rel, b"<script>alert(document.domain)</script>")
 
-    r = client.get(f"/files/projects/1/{rel}")
+    r = client.get(f"/files/projects/1/{rel}", headers=admin_headers)
 
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/octet-stream"
@@ -59,11 +69,11 @@ def test_anything_a_browser_could_render_as_a_document_is_a_download(client, med
     ],
 )
 def test_frames_and_videos_keep_their_media_type_and_stay_inline(
-    client, media_root, rel, media_type
+    client, admin_headers, media_root, project_1, rel, media_type
 ):
     _put(media_root, rel, b"bytes")
 
-    r = client.get(f"/files/projects/1/{rel}")
+    r = client.get(f"/files/projects/1/{rel}", headers=admin_headers)
 
     assert r.status_code == 200
     assert r.headers["content-type"] == media_type

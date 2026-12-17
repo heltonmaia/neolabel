@@ -4,8 +4,7 @@ import { Link } from 'react-router-dom';
 import { createProject, deleteProject, listProjects, KeypointSchema } from '@/api/projects';
 import { listUsers } from '@/api/users';
 import { userLabel } from '@/lib/userLabel';
-import { me } from '@/api/auth';
-import { useAuth } from '@/stores/auth';
+import { me, signOut } from '@/api/auth';
 import { useConfirm } from '@/components/ui/ConfirmDialog';
 
 const SCHEMAS: { value: KeypointSchema; label: string; hint: string }[] = [
@@ -32,7 +31,6 @@ function SchemaBadge({ schema }: { schema: KeypointSchema }) {
 
 export default function ProjectsPage() {
   const qc = useQueryClient();
-  const logout = useAuth((s) => s.logout);
 
   const meQ = useQuery({ queryKey: ['me'], queryFn: me });
   const isAdmin = meQ.data?.role === 'admin';
@@ -86,7 +84,7 @@ export default function ProjectsPage() {
             </p>
           )}
         </div>
-        <button onClick={logout} className="text-sm text-slate-600 hover:underline">
+        <button onClick={signOut} className="text-sm text-slate-600 hover:underline">
           Sign out
         </button>
       </header>

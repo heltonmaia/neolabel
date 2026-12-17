@@ -4,6 +4,8 @@ import json
 import math
 import random
 import tempfile
+import threading
+import time
 import zipfile
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
@@ -287,6 +289,41 @@ def user_has_assignment_in_project(project_id: int, user_id: int) -> bool:
         if item.get("assigned_to") == user_id:
             return True
     return False
+
+
+# (project directory, user) -> (when it was read, the image_urls they hold).
+# A page of thumbnails asks about dozens of frames at once, and the answer
+# takes a scan of the whole project. A "yes" may be this old; a "no" never is.
+_HELD_FRAMES_TTL = 30.0
+_held_frames: dict[tuple[str, int], tuple[float, frozenset[str]]] = {}
+_held_frames_lock = threading.Lock()
+_monotonic = time.monotonic
+
+
+def holds_frame(project_id: int, user_id: int, image_url: str) -> bool:
+    """Is `image_url` the frame of an item of this project assigned to the user?
+
+    Only the project's own items count: anyone can create a project and put
+    any URL in its items.
+    """
+    key = (str(storage.project_dir(project_id)), user_id)
+    asked_at = _monotonic()
+    known = _held_frames.get(key)
+    if known and asked_at - known[0] < _HELD_FRAMES_TTL and image_url in known[1]:
+        return True
+    with _held_frames_lock:
+        # Requests that waited here share the scan made meanwhile.
+        known = _held_frames.get(key)
+        if not known or known[0] <= asked_at:
+            read_at = _monotonic()
+            urls = (
+                (i.get("payload") or {}).get("image_url")
+                for i in storage.list_items(project_id)
+                if i.get("assigned_to") == user_id
+            )
+            known = (read_at, frozenset(u for u in urls if isinstance(u, str)))
+            _held_frames[key] = known
+    return image_url in known[1]
 
 
 def project_ids_assigned_to_user(user_id: int) -> set[int]:

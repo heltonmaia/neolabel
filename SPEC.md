@@ -262,6 +262,16 @@ accepted anywhere in the system anymore.
   if Google's own verification call fails (outage). Rate-limited
   `5/min` per client IP.
 - `GET  /auth/me` — current user (includes `email`).
+- **Session cookie, for media only.** An `<img>` cannot send an
+  `Authorization` header, so any API call made with a valid Bearer token
+  also sets `neolabel_session`, a cookie holding that same JWT, unless
+  the request already carried it. Only `GET /files/...` (§5) accepts it.
+  The API itself never does, so the cookie gives another site nothing to
+  forge a request with. It is `HttpOnly`, `SameSite=Strict`, `Secure`
+  when `FRONTEND_URL` is https, and expires with the JWT inside it.
+- `POST /auth/logout` — clears that cookie → `204`. Needs no token (it
+  must work with an expired one) and revokes nothing: a JWT stays valid
+  until it expires.
 - **`POST /auth/emergency/request`** — `{email}` → **always** `200
   {"detail": "If that email is registered, a code has been sent."}`,
   whether or not `email` matches `EMERGENCY_ADMIN_EMAIL`
@@ -524,6 +534,21 @@ accepted anywhere in the system anymore.
   rate-limited to **5 requests/minute per client IP**;
   `POST /auth/emergency/verify` to **10/minute** (slowapi; IP resolved
   from `X-Forwarded-For` since the app sits behind nginx).
+- **Media needs a login.** `GET /files/projects/{pid}/{subdir}/{path}`
+  takes the session cookie (§4) or a Bearer token and answers **401**
+  with neither. It then follows the rule of the items themselves, **404**
+  when it fails:
+  - `frames/` — an admin, the project owner, or the annotator holding an
+    item **of that project** whose `payload.image_url` is this file. An
+    annotator sees their own frames, not the rest of the project.
+  - `_videos/` — an admin or the project owner. The UI never asks for
+    these.
+
+  An annotator's list of frames is remembered for up to 30 s, so a frame
+  taken from them may stay readable that long; one just given to them
+  opens at once. Responses carry `Cache-Control: private` and
+  `Vary: Cookie`, so a browser does not reuse a cached frame after the
+  session is gone.
 - Media endpoint `GET /files/projects/{pid}/{subdir}/{path}` only
   serves `subdir` ∈ {`frames`, `_videos`}; other files in `DATA_DIR`
   (users, counters, items, annotations JSON) are **not** web-reachable.

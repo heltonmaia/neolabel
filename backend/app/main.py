@@ -9,9 +9,12 @@ from slowapi.errors import RateLimitExceeded
 
 from app.api.v1 import api_router
 from app.core.config import settings
+from app.core.deps import MediaUser
 from app.core.ratelimit import limiter
 from app.schemas.user import UserRole
 from app.services import allowlist as allowlist_service
+from app.services import item as item_service
+from app.services import project as project_service
 from app.services import user as user_service
 
 log = logging.getLogger("neolabel")
@@ -77,8 +80,13 @@ _INLINE_MEDIA_TYPES = {
 
 
 @app.get("/files/projects/{project_id}/{subdir}/{path:path}", tags=["files"])
-def serve_media(project_id: int, subdir: str, path: str) -> FileResponse:
+def serve_media(
+    project_id: int, subdir: str, path: str, current_user: MediaUser
+) -> FileResponse:
     if subdir not in _ALLOWED_MEDIA_SUBDIRS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    project = project_service.get(project_id)
+    if not project:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     base = (_data_dir / "projects" / str(project_id) / subdir).resolve()
     full = (base / path).resolve()
@@ -86,9 +94,21 @@ def serve_media(project_id: int, subdir: str, path: str) -> FileResponse:
         full.relative_to(base)
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    # Same rule as the items: an annotator gets the frames they hold, and only
+    # admin or owner the rest, the original videos included.
+    if current_user.role != "admin" and project.owner_id != current_user.id:
+        url = f"/files/projects/{project_id}/{subdir}/{full.relative_to(base).as_posix()}"
+        if subdir != "frames" or not item_service.holds_frame(project_id, current_user.id, url):
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
     if not full.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    headers = {"X-Content-Type-Options": "nosniff"}
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        # Keep a frame out of shared caches, and out of reach in the browser's
+        # own one once the session cookie that fetched it is gone.
+        "Cache-Control": "private",
+        "Vary": "Cookie",
+    }
     media_type = _INLINE_MEDIA_TYPES.get(full.suffix.lower())
     if media_type is None:
         # `filename=` is what makes Starlette send Content-Disposition: attachment.

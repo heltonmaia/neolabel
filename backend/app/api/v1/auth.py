@@ -1,9 +1,9 @@
 import logging
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from google.auth.exceptions import GoogleAuthError
 
-from app.core.deps import CurrentUser
+from app.core.deps import CurrentUser, clear_session_cookie
 from app.core.ratelimit import limiter
 from app.core.security import create_access_token
 from app.schemas.user import (
@@ -63,6 +63,13 @@ def google_login(request: Request, body: GoogleLogin) -> Token:
 @router.get("/me", response_model=UserRead)
 def me(current_user: CurrentUser) -> UserRead:
     return UserRead.model_validate(current_user.model_dump())
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(response: Response) -> None:
+    """Forget the media cookie, which the page cannot delete (HttpOnly). Takes
+    no token: signing out must also work once it has expired."""
+    clear_session_cookie(response)
 
 
 _GENERIC_REQUEST_MSG = "If that email is registered, a code has been sent."
