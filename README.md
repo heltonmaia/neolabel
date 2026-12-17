@@ -17,9 +17,10 @@ Maze. Everything is stored as plain files on disk, with no database.
 ## Workflow
 
 1. **Import.** Upload a video and choose the frame rate (FFmpeg extracts
-   the frames), upload a ZIP of images, or import a COCO keypoints dataset
-   that is already annotated. Videos and images are resized to 640×640,
-   letterboxed or stretched; COCO images keep their size.
+   the frames), upload a ZIP of images, or, in infant projects, import a
+   COCO keypoints dataset that is already annotated. Videos and images are
+   resized to 640×640, letterboxed or stretched; COCO images keep their
+   size.
 2. **Assign.** Give a whole video to one annotator, or split its free
    frames among several. Annotators see only the frames assigned to them.
 3. **Annotate.** Use the mouse or the keyboard. Every edit is saved

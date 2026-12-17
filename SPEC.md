@@ -283,8 +283,8 @@ All three are **admin** routes that take a multipart `file` (up to
 - The COCO ZIP holds images and a JSON with `images` and `annotations` in
   the same folder, as Roboflow exports it. Each `train`, `valid` or `test`
   folder becomes its own group. Only the first annotation of an image is
-  used, and keypoints are read as 17 points, so import into `infant`
-  projects only.
+  used. Keypoints are read as 17 points, so a `rodent` project answers 400
+  and the UI does not offer this import there.
 - **Imports and rotations run one at a time**; a second one waits. Other
   requests are served meanwhile.
 

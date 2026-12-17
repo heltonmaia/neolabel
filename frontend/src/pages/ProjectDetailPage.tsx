@@ -1448,8 +1448,8 @@ export default function ProjectDetailPage() {
         </section>
       )}
 
-      {/* Import COCO-pose (admin, pose projects) */}
-      {isPose && isAdmin && (
+      {/* Import COCO-pose (admin, infant projects: the importer reads 17 points) */}
+      {isPose && isAdmin && project.keypoint_schema !== 'rodent' && (
         <section className="bg-white rounded-lg shadow">
           <details className="group">
             <summary className="flex items-center justify-between gap-3 cursor-pointer px-4 py-3 select-none hover:bg-slate-50 rounded-lg">

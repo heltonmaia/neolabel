@@ -191,3 +191,21 @@ def test_jpeg_source_is_not_re_encoded(
 
     stored = _frames_dir(_isolated_data_dir, pose_project["id"], "bundle") / "f_000001.jpg"
     assert stored.read_bytes() == original
+
+
+def test_rodent_project_is_refused_and_left_empty(client, admin_headers, _isolated_data_dir):
+    """The importer reads every pose as 17 COCO points. In a 7-point project
+    those annotations could neither be shown right nor exported."""
+    project = client.post(
+        "/api/v1/projects",
+        json={"name": "mouse", "type": "pose_detection", "keypoint_schema": "rodent"},
+        headers=admin_headers,
+    ).json()
+
+    r = _post_coco(client, admin_headers, project["id"], _coco_zip())
+
+    assert r.status_code == 400, r.text
+    assert "infant" in r.json()["detail"]
+    items = client.get(f"/api/v1/projects/{project['id']}/items", headers=admin_headers).json()
+    assert items["total"] == 0
+    assert not (_isolated_data_dir / "projects" / str(project["id"]) / "frames").exists()

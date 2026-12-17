@@ -4,6 +4,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
 from app.core.deps import AdminUser
 from app.schemas.item import ReassignRequest, RotateRequest, VideoSplitIn
+from app.schemas.project import KeypointSchema
 from app.services import image_import as image_import_service
 from app.services import import_coco as import_coco_service
 from app.services import item as item_service
@@ -94,6 +95,13 @@ def import_coco_pose(
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "COCO-pose import is only available for pose_detection projects",
+        )
+    # The importer pads or cuts every pose to the 17 COCO points. In a 7-point
+    # project that looks annotated on screen and then matches no export.
+    if project.keypoint_schema != KeypointSchema.infant:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "COCO-pose import is only available for infant (17-keypoint) projects",
         )
     if assignee_id is not None:
         _require_user(assignee_id)
