@@ -2,163 +2,152 @@
 
 **Video-based pose annotation, built for research.**
 
-Label video frames, assign work to annotators, and export ready-to-train
-datasets. Two keypoint schemas ship by default: **17-point infant pose
-(COCO)** and **7-point rodent pose** for behavioral assays such as
-**Open Field (OF)** and **Elevated Plus Maze (EPM)**.
+NeoLabel turns videos into frames, hands the frames out to annotators,
+supports review of the result, and exports a dataset ready for training.
+It ships two keypoint schemas: **17-point infant pose** (COCO) and
+**7-point rodent pose**, for assays such as Open Field and Elevated Plus
+Maze. Everything is stored as plain files on disk, with no database.
 
 <p align="center">
-  <img src="docs/screenshots/login.png" alt="NeoLabel sign-in screen showing the project tagline and the two default keypoint schemas (Infant 17-pt and Rodent 7-pt)" width="820">
+  <img src="docs/screenshots/pose-annotate.png" alt="Annotation page: a frame with all 17 keypoints placed on the left, the keypoint guide and action buttons on the right" width="820">
   <br>
-  <sub><em>Sign-in screen — the two default schemas and the supported workflow are surfaced right at the entry point. (Predates the Google Sign-In rollout: the password form shown here has since been replaced by a one-time email code sent to a single configured admin address, at the "/emergency" page — the primary control is a Google button. See "Run it" below.)</em></sub>
+  <sub><em>Annotation page. The frame is AI-generated; no real subject is shown.</em></sub>
 </p>
 
-> Full specification (domain model, API reference, roadmap) lives in
-> **[SPEC.md](./SPEC.md)**.
+## Workflow
 
-## What you can do
-
-NeoLabel covers the path from raw video to a trainable dataset in four
-steps:
-
-1. **Upload videos** at a chosen FPS — FFmpeg extracts the frames — or
-   **upload a ZIP of images** to import each one as a frame. Either way,
-   optionally resize to **640×640** (letterbox or stretch). You can also
-   **import an existing COCO keypoints dataset** to start from
-   pre-annotated items.
-2. **Assign work** — admins assign whole videos to a specific annotator
-   or leave them in the admin pool. Per-user visibility is enforced;
-   annotators only see what's assigned to them.
-3. **Annotate** with mouse or full-keyboard workflow; auto-save on every
-   action; undo history of 50 steps.
-4. **Export** as JSON / JSONL / CSV, YOLO-pose ZIP
-   (Ultralytics-ready, COCO 17 keypoints), or a full-bundle ZIP that
-   includes every referenced frame for portability.
+1. **Import.** Upload a video and choose the frame rate (FFmpeg extracts
+   the frames), upload a ZIP of images, or import a COCO keypoints dataset
+   that is already annotated. Videos and images are resized to 640×640,
+   letterboxed or stretched; COCO images keep their size.
+2. **Assign.** Give a whole video to one annotator, or split its free
+   frames among several. Annotators see only the frames assigned to them.
+3. **Annotate.** Use the mouse or the keyboard. Every edit is saved
+   automatically, and a failed save stays on screen until it is retried.
+4. **Review.** Approve a frame, or send it back with a note. An outlier
+   scan of infant projects suggests frames worth a second look, such as a
+   probable left/right swap.
+5. **Export.** Download YOLO-pose, COCO keypoints, JSON, CSV, or a bundle
+   with the frames.
 
 <p align="center">
-  <img src="docs/screenshots/video-upload.png" alt="Admin view of a project showing the Upload video form (FPS slider, assignee dropdown, resize policy), and collapsed sections for COCO import, Videos, and Items" width="820">
+  <img src="docs/screenshots/project.png" alt="Project page: panels for video upload, image ZIP upload and COCO import, above a table of videos with progress and assignee" width="820">
   <br>
-  <sub><em>Admin view of a project — upload videos, choose extraction FPS and resize policy, optionally assign to a user. The same screen also lets admins import an existing COCO keypoints dataset (e.g. a Roboflow export) as pre-annotated items.</em></sub>
+  <sub><em>Project page, as an admin sees it (made-up data).</em></sub>
 </p>
 
-## What gets annotated
+## Keypoint schemas
 
-Two ship-ready schemas, with room for new ones as needs arise:
+The schema is chosen when the project is created and cannot be changed
+afterwards.
 
-- **Infant pose** — 17 COCO keypoints, with an interactive baby avatar
-  on the right panel as a visual guide.
-- **Rodent pose** — 7 keypoints (`N` nose, `LEar` / `REar` ears, `BC`
-  body center, `TB` / `TM` / `TT` tail base / middle / tip), tailored
-  for behavioral assays.
+| Schema | Keypoints |
+|---|---|
+| Infant (17) | COCO order: nose, eyes, ears, shoulders, elbows, wrists, hips, knees, ankles |
+| Rodent (7) | `N` nose, `LEar` / `REar` ears, `BC` body center, `TB` / `TM` / `TT` tail base, middle, tip |
 
 <p align="center">
-  <img src="docs/schemas/rodent-pose.svg" alt="Rodent pose — 7 keypoints (N, LEar, REar, BC, TB, TM, TT)" width="280">
-  <br>
-  <sub><em>Rodent keypoint schema currently in use.</em></sub>
+  <img src="docs/schemas/rodent-pose.svg" alt="Rodent pose with its 7 keypoints: N, LEar, REar, BC, TB, TM, TT" width="260">
 </p>
 
-## How annotation works
+## Annotation shortcuts
 
-Each extracted frame becomes an **item** you walk through with keyboard
-shortcuts. The right panel shows a live avatar of where you are in the
-schema, the chosen traversal order, and the action buttons.
+| Key | Action |
+|---|---|
+| Click / right-click | Place the keypoint as visible / occluded |
+| Arrows, then `Enter` or `Space` | Move the cursor, then place the keypoint |
+| `Tab` or `N` / `Shift+Tab` or `P` | Next / previous keypoint |
+| `1`–`9` | Jump to a keypoint |
+| `O` / `X` | Occluded / out of frame |
+| `Shift` + drag, `Shift` + arrows | Move the whole pose |
+| `U` / `Backspace` / `C` | Undo (50 steps) / clear the point / clear all |
+| `[` / `]` | Previous / next frame |
 
-<p align="center">
-  <img src="docs/screenshots/pose-annotate.png" alt="Pose annotation UI showing a sample infant frame with all 17 keypoints placed (numbered green dots) on the left, and the keypoint avatar plus action buttons on the right" width="820">
-  <br>
-  <sub><em>Pose annotation UI. <strong>The frame above is AI-generated for documentation purposes — not a real subject.</strong> Using synthetic frames in public materials is the recommended way to demo annotation tools that target sensitive populations (infants, patients), since you keep informed-consent obligations clean while still showing the product accurately.</em></sub>
-</p>
-
-Key interactions:
-
-- **Mouse or keyboard.** Arrows + Enter/Space to place a point;
-  clicking directly on the image always overrides the pointer.
-- **Shortcuts.** `Tab` / `N` next keypoint, `1`–`9` jump, `O` occluded,
-  `X` out of frame (saved as COCO `v=0`), `U` undo, `[` / `]` previous
-  / next item.
-- **Traversal order.** Top-to-bottom (default), left-contour, or
-  right-contour. Output array order is unchanged across modes — only
-  the pointer behavior changes.
-- **Reuse previous frame as template.** Optional toggle that prefills
-  a new frame with the previous frame's keypoints, so you only drag
-  to adjust. Safe to turn on/off mid-session.
-- **Auto-save** on every action; **undo history** of 50 steps;
-  per-point and clear-all reset.
-- **Review states.** Items move through `pending → in-progress →
-  reviewed`; reviewers can approve or send back.
+A frame is done when every keypoint is either placed or marked out of
+frame. *Copy previous pose* starts a frame from the one before it.
 
 ## Roles
 
-- **admin** — uploads videos, imports COCO datasets, assigns
-  annotators, deletes projects and items. Destructive bulk operations
-  are admin-only.
-- **annotator** — sees and works on items assigned to them.
-- **reviewer** — approves or sends back annotated items.
+- **admin**: imports data, assigns frames, reviews, exports, deletes.
+- **annotator**: annotates the frames assigned to them.
 
-## Export
+A project's owner can also review and export it. A third role, `reviewer`,
+is accepted but currently behaves like `annotator`.
 
-For pose projects:
+## Export formats
 
-| Format            | Includes pending? | Best for                                                                 |
-| ----------------- | ----------------- | ------------------------------------------------------------------------ |
-| JSON / JSONL / CSV | Yes (pending rows carry `annotation: null`) | Inspection, scripting, custom pipelines                  |
-| YOLO-pose ZIP     | Annotated only   | Direct training with Ultralytics (COCO 17 keypoints)                     |
-| Full bundle ZIP   | All items + every referenced source frame | Portable archive across machines, reproducibility       |
+| Format | Frames included | Use |
+|---|---|---|
+| YOLO-pose | Annotated | Training with Ultralytics |
+| COCO keypoints (infant only) | Annotated | ViTPose, MMPose, pycocotools |
+| JSON, JSONL, CSV | All; pending ones have no annotation | Scripts and inspection |
+| Full bundle | All, with the image files | Archiving, moving between machines |
 
-Downloads are streamed with a progress bar and are cancellable.
+YOLO and COCO also come split into train/val/test. The same seed and
+percentages give the same split in both formats.
 
 ## Run it
 
-The recommended path is **Docker** — bundles FFmpeg, pins Python/Node
-versions, and mounts source code for hot-reload.
+You need [Docker](https://docs.docker.com/get-docker/) and at least one way
+to sign in, since there are no passwords:
 
-Sign-in is **Google Sign-In** for everyone, restricted to an email
-allowlist, plus **emergency email-code access** for one configured
-admin address, for when Google/OAuth is unavailable or misconfigured.
+- **Google Sign-In**, for everyone: an OAuth 2.0 *Web application* client
+  ID, with `http://localhost:5173` as an authorized JavaScript origin. No
+  client secret is needed.
+- **Emergency access**, for one admin: a one-time code sent by email
+  through [Resend](https://resend.com), for when Google is unavailable. It
+  lives at `/emergency` and is not linked from the sign-in page.
 
 ```bash
-cp .env.example .env
-cp allowlist.example.json allowlist.json
-# edit allowlist.json: the emails allowed to sign in, and their role
-# edit .env: GOOGLE_CLIENT_ID + VITE_GOOGLE_CLIENT_ID (a Google OAuth
-# Web Client ID — no client secret needed), and RESEND_API_KEY /
-# EMAIL_FROM / EMERGENCY_ADMIN_EMAIL for the emergency access code
+cp .env.example .env                        # fill in the sign-in settings
+cp allowlist.example.json allowlist.json    # who may sign in, and their role
 docker compose up --build -d
 ```
 
-Then open <http://localhost:5173>. The API and its OpenAPI docs are at
+Open <http://localhost:5173>. The API documentation is at
 <http://localhost:8000/docs>.
 
-`allowlist.json` (a list of `{email, role, name}`) is read fresh on
-every Google sign-in, and also at backend startup:
+Only emails in `allowlist.json` can sign in with Google. An email you add
+works at once; restart the backend if you want to assign frames to that
+person before their first sign-in. An email you remove is refused at the
+next sign-in, and a session already open ends within 60 minutes.
 
-- Any listed email can sign in with Google; a matching user is
-  provisioned on first login (or pre-provisioned at startup, so an
-  admin can assign work to them before that first login).
-- Removing an email denies it on the very next sign-in attempt — no
-  restart needed. To also prune that user's now-stale record, use the
-  reconciliation script (see SPEC).
+### Without Docker
 
-Without `GOOGLE_CLIENT_ID` set, Google Sign-In is not configured and
-only emergency access works — go directly to `/emergency`, request a
-one-time code, and sign in as `EMERGENCY_ADMIN_EMAIL`.
+You need Python 3.11+, Node 20+, [uv](https://docs.astral.sh/uv/) and
+FFmpeg on `PATH`. Create `.env` and `allowlist.json` as above, then:
 
-For a native (non-Docker) setup, see [SPEC.md](./SPEC.md). Requires
-Python 3.12, Node 18+, and FFmpeg on `PATH`.
+```bash
+ln -s ../.env backend/.env && ln -s ../.env frontend/.env
 
-## Data
+cd backend && uv venv && uv pip install -e . --group dev
+uv run --no-project uvicorn app.main:app --reload      # http://localhost:8000
 
-All runtime data lives under `./data/` (configurable via `DATA_DIR`).
-Each project is a subfolder with its config, items, annotations,
-uploaded videos, and extracted frames. **No database** — backup is just
-copying that folder.
+cd frontend && npm ci && npm run dev                   # in another terminal
+```
+
+Run the backend tests with `uv run --no-project pytest` inside `backend/`,
+and check the frontend types with `npx tsc -b --noEmit` inside `frontend/`.
+
+## Data and privacy
+
+- Everything lives in `data/` (`backend/data/` without Docker; set
+  `DATA_DIR` to change it): one folder per project, with its settings,
+  items, annotations, videos and frames. To back it up, copy that folder
+  together with `.env` and `allowlist.json`.
+- Frames and videos need a login, like the rest of the API. An annotator
+  can open only the frames assigned to them.
+- In production, serve it over HTTPS and set your own `SECRET_KEY`. Start
+  from `.env.prod.example` and `docker-compose.prod.yml`.
+
+The domain model, the API and the storage rules are in
+**[SPEC.md](./SPEC.md)**.
 
 ## Cite
 
-If you use NeoLabel in academic work, please cite it. The "Cite this
-repository" button on the GitHub page reads
-[CITATION.cff](./CITATION.cff) and also offers an APA-style entry.
-For BibTeX, copy the block below:
+If you use NeoLabel in academic work, please cite it. GitHub's **Cite this
+repository** button gives the APA and BibTeX entries from
+[CITATION.cff](./CITATION.cff), or copy this one:
 
 ```bibtex
 @software{maia_neolabel_2026,
@@ -166,24 +155,15 @@ For BibTeX, copy the block below:
   title   = {{NeoLabel}: Video-based pose annotation for research},
   year    = {2026},
   version = {0.1.0},
-  url     = {https://github.com/neolabel/app},
+  url     = {https://github.com/heltonmaia/neolabel},
   license = {Apache-2.0}
 }
 ```
 
-## License
+## License and authors
 
-**[Apache License 2.0](./LICENSE)** — permissive open-source license,
-allows both commercial and non-commercial use, with attribution.
-
-Copyright (c) 2026 The NeoLabel authors
-
-When redistributing: keep `LICENSE` and `NOTICE`, preserve copyright /
-patent / trademark / attribution notices, and mark any modified files
-as changed. Full terms:
-[apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0).
-
-## Authors
+[Apache License 2.0](./LICENSE). If you redistribute NeoLabel, keep
+`LICENSE` and `NOTICE` and mark the files you changed.
 
 - **Helton Maia** — <helton.maia@ufrn.br> —
   [heltonmaia.com](https://heltonmaia.com)
